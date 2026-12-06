@@ -360,14 +360,19 @@ A voter's election timer restarts when it hears its leader, grants a
 vote, begins a pre-vote round or a campaign, wins, or steps down from
 leading, so that it campaigns only after an election timeout with no such
 news, and a leader checks its quorum every election timeout from its
-election. The elector wakes for the first timer set, and fires every one
-due.
+election. A follower's fires at a random time between one and two
+election timeouts. The elector wakes for the first timer set, and fires
+every one due.
 
 - **Enforced by:** `Effects.ResetElection` (`onHeartbeat`, `onVote`,
   `preCampaign`, `campaign`, `lead`, `stepDown`), `elector.arm`, `next`,
   `due`
-- **Guards:** TestElectionTimerRestarts, TestTimers
+- **Guards:** TestElectionTimerRestarts, TestTimers,
+  TestElectionTimerJitter
 - **Broken on purpose:** the restart was dropped from `onVote`,
   `campaign` and `lead` in turn: nothing failed; TestElectionTimerRestarts
   was written, which fails with each. `next` took the last timer set, and
   `due` took an unset one as due: nothing failed; TestTimers was written.
+  The jitter was dropped: some 30 tests failed locally, by split votes,
+  but on a CI runner none did once, as a lone candidate may still win;
+  TestElectionTimerJitter was written.

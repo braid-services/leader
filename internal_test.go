@@ -1,13 +1,17 @@
 package leader
 
 import (
+	"errors"
 	"fmt"
+	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
 
 	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/emptypb"
 
+	"braid.services/actor"
 	"braid.services/proc"
 	"braid.services/proc/proctest"
 
@@ -151,6 +155,42 @@ func TestRelayWatchesAgain(t *testing.T) {
 				t.Fatal(err)
 			}
 			synctest.Wait()
+		}
+	})
+}
+
+// A follower's election timer fires the jitter's draw after the election
+// timeout: a lone voter leads then, and not sooner.
+// Guards I20.
+func TestElectionTimerJitter(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c := proctest.New(t, "a")
+		start := time.Now()
+		var mu sync.Mutex
+		var led time.Duration
+		_, err := Start(c.Node("a"), Spec[*emptypb.Empty]{
+			Cluster: Cluster{Name: "jitter", Voters: []string{"a"}},
+			Store:   Memory(),
+			Singleton: func(*Lease[*emptypb.Empty], *emptypb.Empty) (actor.ChildSpec, error) {
+				return actor.ChildSpec{}, errors.New("none")
+			},
+			jitter: func(n time.Duration) time.Duration { return n / 3 },
+			observe: func(_ string, _ core.Effects, st core.Status) {
+				mu.Lock()
+				defer mu.Unlock()
+				if st.Role == core.Leader && led == 0 {
+					led = time.Since(start)
+				}
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(time.Second)
+		mu.Lock()
+		defer mu.Unlock()
+		if want := defaultElectionTimeout + defaultElectionTimeout/3; led != want {
+			t.Fatalf("led after %v, want %v", led, want)
 		}
 	})
 }
