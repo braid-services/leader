@@ -27,3 +27,6 @@ jobs:
           version: v2.15.0
       - name: Test
         run: go test -race -count=1 ./...
+      # Each bug of the model's variants, put into the core, must fail its tests.
+      - name: Bugs
+        run: scripts/bugs.sh

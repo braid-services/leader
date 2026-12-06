@@ -1,0 +1,393 @@
+package core
+
+import (
+	"errors"
+	"fmt"
+	"slices"
+	"testing"
+)
+
+// net runs electors in memory: step gives one an input and queues what
+// it sends, flush delivers the queue in order until it is empty.
+type net struct {
+	t     *testing.T
+	names []string
+	es    map[string]*Elector
+	store map[string]Saved
+	queue []routed
+	// The effects of each elector's last step, flush's included, and of
+	// all its steps.
+	last map[string]Effects
+	all  map[string][]Effects
+}
+
+type routed struct {
+	from string
+	env  Envelope
+}
+
+func newNet(t *testing.T, n int) *net {
+	t.Helper()
+	nt := &net{t: t, es: map[string]*Elector{}, store: map[string]Saved{}, last: map[string]Effects{}, all: map[string][]Effects{}}
+	for i := range n {
+		nt.names = append(nt.names, fmt.Sprintf("n%d", i))
+	}
+	for _, v := range nt.names {
+		e, err := New(v, nt.names, Saved{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		nt.es[v] = e
+	}
+	return nt
+}
+
+func (n *net) step(v string, in Input) Effects {
+	eff := n.es[v].Step(in)
+	if eff.Save != nil {
+		n.store[v] = *eff.Save
+	}
+	for _, env := range eff.Send {
+		n.queue = append(n.queue, routed{v, env})
+	}
+	n.last[v] = eff
+	n.all[v] = append(n.all[v], eff)
+	return eff
+}
+
+func (n *net) flush() { n.flushUntil(func() bool { return false }) }
+
+// flushUntil delivers the queue in order until done holds, or it is empty.
+func (n *net) flushUntil(done func() bool) {
+	for len(n.queue) > 0 && !done() {
+		r := n.queue[0]
+		n.queue = n.queue[1:]
+		n.step(r.env.To, Receive{From: r.from, Msg: r.env.Msg})
+	}
+}
+
+// ever reports whether some step of v had effects that match.
+func (n *net) ever(v string, match func(Effects) bool) bool {
+	return slices.ContainsFunc(n.all[v], match)
+}
+
+// lapse ends the followers' leases, as their election timers would.
+func (n *net) lapse() {
+	for _, e := range n.es {
+		e.heard = false
+	}
+}
+
+// drop loses what is queued.
+func (n *net) drop() { n.queue = nil }
+
+// elect has v campaign and win, and its singleton start.
+func (n *net) elect(v string) *Elector {
+	n.t.Helper()
+	n.step(v, Fire{ElectionTimer})
+	n.flush()
+	e := n.es[v]
+	if e.role != Leader || e.singleton != Running {
+		n.t.Fatalf("%s: %v, singleton %v", v, e.role, e.singleton)
+	}
+	return e
+}
+
+func TestNewRefusesVoters(t *testing.T) {
+	for _, vs := range [][]string{nil, {"a", "b"}, {"x", "x", "b"}, {"x", ""}} {
+		if _, err := New("x", vs, Saved{}); !errors.Is(err, ErrVoters) {
+			t.Errorf("New(x, %q): %v", vs, err)
+		}
+	}
+	e, err := New("b", []string{"c", "b", "a"}, Saved{Term: 4, Vote: "c", Version: Version{3, 2}, Value: []byte("s")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(e.voters, []string{"a", "b", "c"}) || e.term != 4 || e.vote != "c" || e.version != (Version{3, 2}) || string(e.value) != "s" || e.role != Follower {
+		t.Errorf("New: %+v", e)
+	}
+}
+
+func TestNames(t *testing.T) {
+	for _, c := range []struct{ got, want string }{
+		{Leader.String(), "leader"},
+		{PreCandidate.String(), "pre-candidate"},
+		{Stopping.String(), "stopping"},
+		{NotStarted.String(), "not started"},
+		{TimeoutNow.String(), "timeout now"},
+		{PreVoteReply.String(), "pre-vote reply"},
+		{Kind(0).String(), "core.Kind(0)"},
+		{Kind(9).String(), "core.Kind(9)"},
+		{Role(7).String(), "core.Role(7)"},
+	} {
+		if c.got != c.want {
+			t.Errorf("%q, want %q", c.got, c.want)
+		}
+	}
+	for _, in := range []Input{Receive{}, Fire{}, Checkpoint{}, Exited{}, Resign{}} {
+		in.input()
+	}
+}
+
+func TestElectionStartsSingleton(t *testing.T) {
+	n := newNet(t, 3)
+	n.step("n0", Fire{ElectionTimer})
+	if eff := n.last["n0"]; !eff.ResetElection || len(eff.Send) != 2 || eff.Send[0].To != "n1" || eff.Send[1].To != "n2" {
+		t.Fatalf("pre-vote: %+v", eff)
+	}
+	n.flush()
+	e := n.es["n0"]
+	if e.role != Leader || e.term != 1 || e.version != (Version{1, 0}) || e.singleton != Running {
+		t.Fatalf("n0: %v term %d %v %v", e.role, e.term, e.version, e.singleton)
+	}
+	for _, f := range []string{"n1", "n2"} {
+		if g := n.es[f]; g.leader != "n0" || !g.heard || g.version != (Version{1, 0}) || n.store[f].Term != 1 {
+			t.Errorf("%s: leader %q heard %t %v store %+v", f, g.leader, g.heard, g.version, n.store[f])
+		}
+		if !n.last[f].ResetElection {
+			t.Errorf("%s: a heartbeat must restart the election timer", f)
+		}
+	}
+}
+
+func TestSingleVoter(t *testing.T) {
+	n := newNet(t, 1)
+	eff := n.step("n0", Fire{ElectionTimer})
+	if e := n.es["n0"]; e.role != Leader || e.term != 1 || eff.Start == nil || eff.Commit != (Version{1, 0}) || eff.Save == nil {
+		t.Fatalf("%+v, %v", eff, e.role)
+	}
+	eff = n.step("n0", Checkpoint{Term: 1, Value: []byte("a")})
+	if eff.Checkpointed != (Version{1, 1}) || eff.Commit != (Version{1, 1}) || len(eff.Send) != 0 {
+		t.Fatalf("checkpoint: %+v", eff)
+	}
+}
+
+func TestIgnored(t *testing.T) {
+	n := newNet(t, 3)
+	e := n.es["n1"]
+	vote := Message{Kind: Vote, Term: 5}
+	for _, from := range []string{"n1", "n9"} {
+		if eff := n.step("n1", Receive{From: from, Msg: vote}); len(eff.Send) != 0 || e.term != 0 {
+			t.Errorf("from %s: %+v, term %d", from, eff, e.term)
+		}
+	}
+	n.elect("n0")
+	// A follower that heard its leader ignores a vote request, and its term;
+	// a hand-over's it takes.
+	if eff := n.step("n1", Receive{From: "n2", Msg: vote}); len(eff.Send) != 0 || e.term != 1 {
+		t.Errorf("leased: %+v, term %d", eff, e.term)
+	}
+	if eff := n.step("n1", Receive{From: "n2", Msg: Message{Kind: Vote, Term: 5, Transfer: true, Version: Version{1, 0}}}); len(eff.Send) != 1 || !eff.Send[0].Msg.Granted || e.term != 5 {
+		t.Errorf("transfer: %+v, term %d", eff, e.term)
+	}
+}
+
+func TestLeaderIgnoresHeartbeatOfItsTerm(t *testing.T) {
+	n := newNet(t, 3)
+	e := n.elect("n0")
+	if eff := n.step("n0", Receive{From: "n1", Msg: Message{Kind: Heartbeat, Term: 1}}); len(eff.Send) != 0 || e.role != Leader {
+		t.Errorf("%+v, %v", eff, e.role)
+	}
+}
+
+func TestStaleHeartbeatIsAnswered(t *testing.T) {
+	n := newNet(t, 3)
+	n.elect("n0")
+	eff := n.step("n1", Receive{From: "n2", Msg: Message{Kind: Heartbeat, Term: 0}})
+	if len(eff.Send) != 1 || eff.Send[0].Msg.Kind != Ack || eff.Send[0].Msg.Term != 1 || eff.ResetElection {
+		t.Errorf("%+v", eff)
+	}
+}
+
+func TestRefusals(t *testing.T) {
+	n := newNet(t, 3)
+	if eff := n.step("n0", Resign{}); !eff.NotLeader {
+		t.Errorf("resign of a follower: %+v", eff)
+	}
+	if eff := n.step("n0", Checkpoint{Term: 0}); !eff.NotLeader || eff.Checkpointed != (Version{}) {
+		t.Errorf("checkpoint of a follower: %+v", eff)
+	}
+	e := n.elect("n0")
+	if eff := n.step("n0", Checkpoint{Term: 2}); !eff.NotLeader {
+		t.Errorf("checkpoint of another term: %+v", eff)
+	}
+	if eff := n.step("n0", Exited{Term: 7}); eff.Demoted || e.singleton != Running {
+		t.Errorf("exit of another term's singleton: %+v", eff)
+	}
+	eff := n.step("n0", Checkpoint{Term: 1, Value: []byte("x")})
+	if eff.NotLeader || eff.Checkpointed != (Version{1, 1}) || eff.Save == nil || len(eff.Send) != 2 || !eff.Send[0].Msg.HasState {
+		t.Errorf("checkpoint: %+v", eff)
+	}
+	n.flush()
+	if !n.ever("n0", func(eff Effects) bool { return eff.Commit == Version{1, 1} }) || e.commit != (Version{1, 1}) {
+		t.Errorf("commit: %v", e.commit)
+	}
+}
+
+func TestResign(t *testing.T) {
+	n := newNet(t, 3)
+	e := n.elect("n0")
+	eff := n.step("n0", Resign{})
+	if !eff.Stop || eff.HandOver || e.singleton != Stopping || !e.resigning {
+		t.Fatalf("resign: %+v", eff)
+	}
+	if eff := n.step("n0", Resign{}); eff.Stop || eff.NotLeader || eff.HandOver {
+		t.Errorf("resign again: %+v", eff)
+	}
+	// The singleton saves on its way out, and exits.
+	if eff := n.step("n0", Checkpoint{Term: 1, Value: []byte("last")}); eff.Checkpointed != (Version{1, 1}) {
+		t.Errorf("checkpoint while stopping: %+v", eff)
+	}
+	n.flush()
+	if eff := n.step("n0", Exited{Term: 1}); !eff.HandOver || e.singleton != Stopped {
+		t.Fatalf("exit: %+v", eff)
+	}
+	eff = n.step("n0", Fire{HeartbeatTimer})
+	if got := eff.Send[len(eff.Send)-1]; got.To != "n1" || got.Msg.Kind != TimeoutNow {
+		t.Fatalf("hand-over: %+v", eff.Send)
+	}
+	n.flush()
+	if f := n.es["n1"]; f.role != Leader || f.term != 2 || string(f.value) != "last" || e.role != Follower || !n.ever("n0", func(eff Effects) bool { return eff.Demoted }) {
+		t.Errorf("n1 %v term %d %q; n0 %v", f.role, f.term, f.value, e.role)
+	}
+}
+
+func TestResignBeforeCommit(t *testing.T) {
+	n := newNet(t, 3)
+	n.step("n0", Fire{ElectionTimer})
+	n.flush()
+	n.step("n0", Fire{ElectionTimer}) // a quorum check: n1 and n2 acked
+	n.step("n0", Fire{ElectionTimer}) // nobody since: n0 steps down
+	n.lapse()
+	e := n.es["n1"]
+	n.step("n1", Fire{ElectionTimer})
+	// n1 leads term 2; its heartbeats are lost, so nothing commits.
+	n.flushUntil(func() bool { return e.role == Leader })
+	n.drop()
+	if e.role != Leader || e.singleton != NotStarted {
+		t.Fatalf("n1: %v %v", e.role, e.singleton)
+	}
+	if eff := n.step("n1", Resign{}); !eff.HandOver || eff.Stop || e.singleton != Stopped {
+		t.Errorf("resign: %+v", eff)
+	}
+	// Committed now, the singleton does not start.
+	n.step("n1", Fire{HeartbeatTimer})
+	n.flush()
+	if n.last["n1"].Start != nil || e.singleton != Stopped {
+		t.Errorf("started after Resign: %+v", n.last["n1"])
+	}
+	// No hand-over in time: n1 steps down, and backs off.
+	if eff := n.step("n1", Fire{HandOverTimer}); !eff.Demoted || eff.Backoff != 1 || !e.backoff {
+		t.Errorf("hand-over timer: %+v", eff)
+	}
+}
+
+func TestBackoff(t *testing.T) {
+	n := newNet(t, 3)
+	n.elect("n0")
+	for i := 1; i <= 3; i++ {
+		eff := n.step("n0", Exited{Term: n.es["n0"].term})
+		if !eff.Demoted || eff.Stop || eff.Backoff != i {
+			t.Fatalf("failure %d: %+v", i, eff)
+		}
+		// Backing off, its timer does not campaign; then it does.
+		n.es["n0"].heard = true
+		if eff := n.step("n0", Fire{ElectionTimer}); len(eff.Send) != 0 || n.es["n0"].heard {
+			t.Fatalf("backing off: %+v", eff)
+		}
+		n.step("n0", Fire{BackoffTimer})
+		n.lapse()
+		n.elect("n0")
+	}
+	// Deposed with its singleton running, it starts counting again.
+	n.step("n0", Fire{ElectionTimer})
+	if eff := n.step("n0", Fire{ElectionTimer}); !eff.Demoted || eff.Backoff != 0 {
+		t.Fatalf("quorum lost: %+v", eff)
+	}
+	n.lapse()
+	n.elect("n0")
+	if eff := n.step("n0", Exited{Term: n.es["n0"].term}); eff.Backoff != 1 {
+		t.Errorf("after a deposition: %+v", eff)
+	}
+	// A singleton stopped for a hand-over ended well too.
+	n.step("n0", Fire{BackoffTimer})
+	n.lapse()
+	n.elect("n0")
+	n.step("n0", Resign{})
+	n.step("n0", Exited{Term: n.es["n0"].term})
+	n.step("n0", Fire{HandOverTimer})
+	n.step("n0", Fire{BackoffTimer})
+	n.lapse()
+	n.elect("n0")
+	if eff := n.step("n0", Exited{Term: n.es["n0"].term}); eff.Backoff != 1 {
+		t.Errorf("after a hand-over: %+v", eff)
+	}
+}
+
+// The elector keeps copies of the values it is given.
+func TestValuesAreCopied(t *testing.T) {
+	buf := []byte("s0")
+	e, err := New("n0", []string{"n0"}, Saved{Term: 1, Version: Version{1, 0}, Value: buf})
+	if err != nil {
+		t.Fatal(err)
+	}
+	buf[1] = 'X'
+	if string(e.value) != "s0" || string(e.saved.Value) != "s0" {
+		t.Errorf("loaded: %q, saved %q", e.value, e.saved.Value)
+	}
+	e.Step(Fire{ElectionTimer})
+	buf = []byte("s1")
+	e.Step(Checkpoint{Term: 2, Value: buf})
+	buf[1] = 'X'
+	if string(e.value) != "s1" || string(e.saved.Value) != "s1" {
+		t.Errorf("leader: %q, saved %q", e.value, e.saved.Value)
+	}
+
+	f, err := New("n1", []string{"n0", "n1", "n2"}, Saved{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	buf = []byte("s2")
+	f.Step(Receive{From: "n0", Msg: Message{Kind: Heartbeat, Term: 1, HasState: true, Version: Version{1, 0}, Value: buf}})
+	buf[1] = 'X'
+	if string(f.value) != "s2" {
+		t.Errorf("follower: %q", f.value)
+	}
+}
+
+func TestStalePreVoteReply(t *testing.T) {
+	e, err := New("n0", []string{"n0", "n1", "n2"}, Saved{Term: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.Step(Fire{ElectionTimer})
+	e.Step(Receive{From: "n1", Msg: Message{Kind: PreVoteReply, Term: 0, Granted: true}})
+	if e.role != PreCandidate || len(e.preVotes) != 1 {
+		t.Fatalf("an earlier term's grant counted: %v, %v", e.role, keys(e.preVotes))
+	}
+	e.Step(Receive{From: "n1", Msg: Message{Kind: PreVoteReply, Term: 1, Granted: true}})
+	if e.role != Candidate || e.term != 2 {
+		t.Errorf("%v, term %d", e.role, e.term)
+	}
+}
+
+func TestStaleVoteReply(t *testing.T) {
+	e, err := New("n0", []string{"n0", "n1", "n2"}, Saved{Term: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.Step(Fire{ElectionTimer})
+	e.Step(Receive{From: "n1", Msg: Message{Kind: PreVoteReply, Term: 1, Granted: true}})
+	if e.role != Candidate || e.term != 2 {
+		t.Fatalf("%v, term %d", e.role, e.term)
+	}
+	// n1's vote in term 1, delivered late, is not one in term 2.
+	e.Step(Receive{From: "n1", Msg: Message{Kind: VoteReply, Term: 1, Granted: true}})
+	if e.role != Candidate || len(e.votes) != 1 {
+		t.Fatalf("an earlier term's vote counted: %v, %v", e.role, keys(e.votes))
+	}
+	e.Step(Receive{From: "n1", Msg: Message{Kind: VoteReply, Term: 2, Granted: true}})
+	if e.role != Leader {
+		t.Errorf("%v", e.role)
+	}
+}
