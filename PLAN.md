@@ -16,8 +16,9 @@ deleted; git keeps it.
 
 ## Status
 
-Phase 0 is in progress (2026-12-06): its steps are below, and it is done
-when their check passes.
+Phase 0 is done (2026-12-06): CI runs on the empty module, and
+braid.services serves `braid.services/leader`, which resolves with
+`GOPROXY=direct`. Phase 1, the model, is next.
 
 ## Decisions
 
