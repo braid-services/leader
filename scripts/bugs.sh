@@ -108,7 +108,8 @@ if [ "$mode" = fuzz ]; then
   bug sendBeforeSave 'ElectionSafety|CommittedSurvives|SingletonCommitted' elector.go 's/(eff := e\.core\.Step\(in\)\n)/$1\tfor _, env := range eff.Send {\n\t\t_ = e.p.SendTo(e.relays[env.To], wireMessage(env.Msg))\n\t}\n/; s/\t\t_ = e\.p\.SendTo\(e\.relays\[env\.To\], wireMessage\(env\.Msg\)\)\n(\t\tif env)/$1/'
 fi
 
-for name in ${BUGS//,/ }; do
+bugs=${BUGS:-}
+for name in ${bugs//,/ }; do
   [[ $ran == *,$name,* ]] || fail "$name: no such bug"
 done
 [ "$failures" -eq 0 ] && echo "ok: every bug caught" || echo "$failures failed"
