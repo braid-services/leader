@@ -112,8 +112,8 @@ returned, or a later one.
   It repeats a call only if the call never reached the process.
   `Cluster.Status` asks a voter what it believes.
 - `Cluster.Resign` hands over before a leader's node stops: the singleton
-  exits, a follower that holds its last state takes over at once, and that
-  follower starts from it.
+  exits, and a follower that holds its last state is told to campaign at
+  once, to start from that state.
 - A `Store` keeps each voter's term, vote and state across restarts:
   `File` for production, `Memory` for tests and for voters that run in one
   process.

@@ -26,7 +26,7 @@ const ReasonDemoted = "demoted"
 // *proc.RemoteError, which is the sentinel to errors.Is.
 var (
 	// ErrNotLeader is the answer to Lease.Checkpoint once the lease's term
-	// is over, and to Cluster.Resign on a node that does not lead.
+	// is over, and to Cluster.Resign on a node whose elector does not lead.
 	ErrNotLeader = errors.New("leader: not the leader")
 	// ErrNoSuccessor is Cluster.Resign's answer when the node stepped down
 	// before it handed over: no follower held the singleton's last state
@@ -245,9 +245,11 @@ func (c Cluster) elector(node string) proc.Addr[proto.Message] {
 // Resign has n's elector for c hand over, if n leads: it stops the
 // singleton, whose Terminate may still checkpoint, waits for a follower to
 // hold the state, and tells it to campaign at once. It returns once that
-// follower was told, ErrNotLeader if n does not lead, or ErrNoSuccessor if
-// n stepped down first. A word lost on the way
-// leaves the others to elect after an election timeout, as after a crash.
+// follower was told, ErrNotLeader if n's elector does not lead,
+// proc.ErrNoProc if n runs none for c (it does not vote, or its elector is
+// restarting), or ErrNoSuccessor if n stepped down first. A word lost on
+// the way leaves the others to elect after an election timeout, as after a
+// crash.
 // Call it before stopping a leader's node, for the next leader to start
 // from the singleton's last word.
 func (c Cluster) Resign(ctx context.Context, n *proc.Node) error {
