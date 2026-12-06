@@ -79,7 +79,10 @@ func (c *counter) Terminate(_ *proc.Process[state], err error) {
 	if reason == leader.ReasonDemoted {
 		time.Sleep(c.w.termDelay)
 	}
-	if c.w.last != 0 {
+	switch {
+	case c.w.last != 0 && c.w.saveLast:
+		_ = c.lease.Save(wrapperspb.Int64(c.w.last))
+	case c.w.last != 0:
 		_ = c.lease.Checkpoint(context.Background(), wrapperspb.Int64(c.w.last))
 	}
 	c.w.record("%s exit %d %s", c.node, c.lease.Term(), reason)
@@ -92,9 +95,11 @@ type world struct {
 	c      *proctest.Cluster
 	cl     leader.Cluster
 	stores map[string]leader.Store
-	// last is what the counter checkpoints as it ends; initDelay and
-	// termDelay are how long its Init and Terminate take.
+	// last is what the counter checkpoints as it ends, with Save, not
+	// waiting, when saveLast; initDelay and termDelay are how long its Init
+	// and Terminate take.
 	last      int64
+	saveLast  bool
 	initDelay time.Duration
 	termDelay time.Duration
 	// tune changes a voter's spec before it starts.

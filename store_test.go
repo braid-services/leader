@@ -11,9 +11,15 @@ import (
 	"testing/synctest"
 	"time"
 
+	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/wrapperspb"
+
 	"braid.services/leader"
+	leaderv1 "braid.services/leader/proto/braid/leader/v1"
 )
 
+// File keeps what was saved last, and leaves no temporary behind.
+// Guards I18.
 func TestFile(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "count.election")
@@ -34,17 +40,26 @@ func TestFile(t *testing.T) {
 	}
 }
 
+// A save File cannot complete fails, and leaves what was saved before.
+// Guards I18.
 func TestFileFails(t *testing.T) {
 	dir := t.TempDir()
 	if err := leader.File(filepath.Join(dir, "missing", "f")).Save([]byte("x")); err == nil {
 		t.Error("saved into a missing directory")
 	}
 	// A directory where the file, or its temporary, would be.
+	kept := leader.File(filepath.Join(dir, "tmp"))
+	if err := kept.Save([]byte("old")); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.MkdirAll(filepath.Join(dir, "tmp.tmp"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := leader.File(filepath.Join(dir, "tmp")).Save([]byte("x")); err == nil {
+	if err := kept.Save([]byte("new")); err == nil {
 		t.Error("saved over a directory's temporary")
+	}
+	if b, err := kept.Load(); string(b) != "old" || err != nil {
+		t.Errorf("after a failed save: %q, %v", b, err)
 	}
 	if err := os.MkdirAll(filepath.Join(dir, "d", "in"), 0o700); err != nil {
 		t.Fatal(err)
@@ -57,6 +72,7 @@ func TestFileFails(t *testing.T) {
 	}
 }
 
+// Memory keeps a copy of what was saved last, and hands out copies.
 func TestMemory(t *testing.T) {
 	s := leader.Memory()
 	if b, err := s.Load(); b != nil || err != nil {
@@ -89,6 +105,7 @@ func (f *failing) Save(b []byte) error {
 
 // A save that fails ends the elector, which its supervisor starts again
 // from what the Store holds.
+// Guards I05.
 func TestSaveFails(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		w := newWorld(t, "a")
@@ -96,9 +113,96 @@ func TestSaveFails(t *testing.T) {
 		f.fails.Store(1)
 		w.stores["a"] = f
 		w.started()
+		first, _ := w.c.Node("a").Whereis(leader.ElectorName("count"))
 		w.mustAdd("a", 3, 3)
 		if f.fails.Load() >= 0 {
 			t.Fatal("no save failed")
+		}
+		if now, _ := w.c.Node("a").Whereis(leader.ElectorName("count")); now == first {
+			t.Fatalf("the elector %v did not end", now)
+		}
+	})
+}
+
+// A checkpoint whose save fails is not answered as held, though the only
+// voter holds it.
+// Guards I05.
+func TestCheckpointSaveFails(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := newWorld(t, "a")
+		f := &failing{Store: w.stores["a"]}
+		w.stores["a"] = f
+		w.started()
+		w.mustAdd("a", 1, 1)
+		f.fails.Store(1)
+		if err := w.lease("a").Checkpoint(t.Context(), wrapperspb.Int64(9)); !errors.Is(err, leader.ErrNotLeader) {
+			t.Fatalf("a checkpoint not saved: %v", err)
+		}
+	})
+}
+
+// A Store in a directory that cannot be opened, to sync it, is not
+// written to.
+// Guards I18.
+func TestFileInADirectoryNotOpened(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root opens any directory")
+	}
+	dir := filepath.Join(t.TempDir(), "d")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	f := leader.File(filepath.Join(dir, "s"))
+	if err := f.Save([]byte("old")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(dir, 0o300); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+	if err := f.Save([]byte("new")); err == nil {
+		t.Error("saved without the directory")
+	}
+	if err := os.Chmod(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if b, err := f.Load(); string(b) != "old" || err != nil {
+		t.Errorf("%q, %v", b, err)
+	}
+}
+
+// noVoteFor is a Store that cannot save a vote for candidate.
+type noVoteFor struct {
+	leader.Store
+	candidate string
+}
+
+func (s noVoteFor) Save(b []byte) error {
+	var saved leaderv1.Saved
+	if err := proto.Unmarshal(b, &saved); err != nil || saved.GetVote() == s.candidate {
+		return errors.New("disk full")
+	}
+	return s.Store.Save(b)
+}
+
+// A vote goes out only once it is saved: here b and c cannot save a vote
+// for a, the only voter that campaigns, which is never elected.
+// Guards I05.
+func TestVoteSavedFirst(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := newWorld(t, "a", "b", "c")
+		for _, n := range []string{"b", "c"} {
+			w.stores[n] = noVoteFor{w.stores[n], "a"}
+		}
+		w.tune = func(node string, s *leader.Spec[state]) {
+			if node != "a" {
+				s.ElectionTimeout = time.Hour
+			}
+		}
+		w.started()
+		time.Sleep(5 * time.Second)
+		if i := w.status("a"); i.Role == leader.Leader || i.Leader != "" {
+			t.Fatalf("elected without a vote saved: %+v", i)
 		}
 	})
 }

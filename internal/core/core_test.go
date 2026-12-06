@@ -117,8 +117,8 @@ func TestNames(t *testing.T) {
 		{TimeoutNow.String(), "timeout now"},
 		{PreVoteReply.String(), "pre-vote reply"},
 		{Kind(0).String(), "core.Kind(0)"},
-		{Kind(9).String(), "core.Kind(9)"},
-		{Role(7).String(), "core.Role(7)"},
+		{Kind(8).String(), "core.Kind(8)"},
+		{Role(4).String(), "core.Role(4)"},
 	} {
 		if c.got != c.want {
 			t.Errorf("%q, want %q", c.got, c.want)
@@ -137,7 +137,7 @@ func TestElectionStartsSingleton(t *testing.T) {
 	}
 	n.flush()
 	e := n.es["n0"]
-	if st := e.Status(); st != (Status{Role: Leader, Term: 1, Leader: "n0", Version: Version{1, 0}, Singleton: Running}) {
+	if st := e.Status(); st != (Status{Role: Leader, Term: 1, Leader: "n0", Vote: "n0", Version: Version{1, 0}, Singleton: Running}) {
 		t.Fatalf("n0: %+v", st)
 	}
 	for _, f := range []string{"n1", "n2"} {
@@ -162,6 +162,7 @@ func TestSingleVoter(t *testing.T) {
 	}
 }
 
+// Guards I09.
 func TestIgnored(t *testing.T) {
 	n := newNet(t, 3)
 	e := n.es["n1"]
@@ -224,6 +225,7 @@ func TestRefusals(t *testing.T) {
 	}
 }
 
+// Guards I10.
 func TestResign(t *testing.T) {
 	n := newNet(t, 3)
 	e := n.elect("n0")
@@ -252,6 +254,23 @@ func TestResign(t *testing.T) {
 	}
 }
 
+// Guards I10.
+func TestTimeoutNowToPreCandidate(t *testing.T) {
+	n := newNet(t, 3)
+	n.elect("n0")
+	f := n.es["n1"]
+	n.step("n1", Fire{ElectionTimer})
+	n.drop()
+	if f.role != PreCandidate {
+		t.Fatalf("n1: %v", f.role)
+	}
+	n.step("n1", Receive{From: "n0", Msg: Message{Kind: TimeoutNow, Term: 1}})
+	if f.role != Candidate || f.term != 2 {
+		t.Errorf("n1: %v, term %d", f.role, f.term)
+	}
+}
+
+// Guards I04.
 func TestResignBeforeCommit(t *testing.T) {
 	n := newNet(t, 3)
 	n.step("n0", Fire{ElectionTimer})
@@ -282,6 +301,7 @@ func TestResignBeforeCommit(t *testing.T) {
 	}
 }
 
+// Guards I07, I11.
 func TestBackoff(t *testing.T) {
 	n := newNet(t, 3)
 	n.elect("n0")
@@ -355,6 +375,7 @@ func TestValuesAreCopied(t *testing.T) {
 	}
 }
 
+// Guards I01, I08.
 func TestStalePreVoteReply(t *testing.T) {
 	e, err := New("n0", []string{"n0", "n1", "n2"}, Saved{Term: 1})
 	if err != nil {
@@ -371,6 +392,7 @@ func TestStalePreVoteReply(t *testing.T) {
 	}
 }
 
+// Guards I01.
 func TestStaleVoteReply(t *testing.T) {
 	e, err := New("n0", []string{"n0", "n1", "n2"}, Saved{Term: 1})
 	if err != nil {
@@ -389,5 +411,146 @@ func TestStaleVoteReply(t *testing.T) {
 	e.Step(Receive{From: "n1", Msg: Message{Kind: VoteReply, Term: 2, Granted: true}})
 	if e.role != Leader {
 		t.Errorf("%v", e.role)
+	}
+}
+
+// Guards I03.
+func TestVersionOrder(t *testing.T) {
+	for _, c := range []struct {
+		v, o         Version
+		newer, least bool
+	}{
+		{Version{2, 0}, Version{1, 5}, true, true},
+		{Version{1, 5}, Version{2, 0}, false, false},
+		{Version{1, 2}, Version{1, 1}, true, true},
+		{Version{1, 1}, Version{1, 1}, false, true},
+		{Version{1, 1}, Version{1, 2}, false, false},
+	} {
+		if c.v.Newer(c.o) != c.newer || c.v.AtLeast(c.o) != c.least {
+			t.Errorf("%v against %v: newer %v, at least %v", c.v, c.o, c.v.Newer(c.o), c.v.AtLeast(c.o))
+		}
+	}
+}
+
+// candidate is n0 of three voters, campaigning in term 2.
+func candidate(t *testing.T) *Elector {
+	t.Helper()
+	e, err := New("n0", []string{"n0", "n1", "n2"}, Saved{Term: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.Step(Fire{ElectionTimer})
+	e.Step(Receive{From: "n1", Msg: Message{Kind: PreVoteReply, Term: 1, Granted: true}})
+	if e.role != Candidate || e.term != 2 {
+		t.Fatalf("%v, term %d", e.role, e.term)
+	}
+	return e
+}
+
+// A vote denied in the candidate's own term is not counted.
+// Guards I01.
+func TestDeniedVote(t *testing.T) {
+	e := candidate(t)
+	e.Step(Receive{From: "n1", Msg: Message{Kind: VoteReply, Term: 2}})
+	if e.role != Candidate || len(e.votes) != 1 {
+		t.Errorf("a denied vote counted: %v, %v", e.role, keys(e.votes))
+	}
+}
+
+// An ack of an earlier term does not count toward the quorum check.
+// Guards I07.
+func TestStaleAck(t *testing.T) {
+	n := newNet(t, 3)
+	e := n.elect("n0")
+	n.step("n0", Fire{ElectionTimer}) // a quorum check: the election's acks
+	n.step("n0", Receive{From: "n1", Msg: Message{Kind: Ack, Term: 0}})
+	n.step("n0", Fire{ElectionTimer})
+	if e.role == Leader {
+		t.Error("kept by a stale ack")
+	}
+}
+
+// A TimeoutNow of an earlier term is ignored, and so is one to a
+// candidate.
+// Guards I10.
+func TestTimeoutNowIgnored(t *testing.T) {
+	n := newNet(t, 3)
+	n.elect("n0")
+	f := n.es["n1"]
+	n.step("n1", Receive{From: "n0", Msg: Message{Kind: TimeoutNow, Term: 0}})
+	if f.role != Follower || f.term != 1 {
+		t.Errorf("a stale TimeoutNow: %v, term %d", f.role, f.term)
+	}
+	c := candidate(t)
+	c.Step(Receive{From: "n1", Msg: Message{Kind: TimeoutNow, Term: 2}})
+	if c.role != Candidate || c.term != 2 {
+		t.Errorf("a candidate's TimeoutNow: %v, term %d", c.role, c.term)
+	}
+}
+
+// The election timer restarts when a vote is granted, a pre-vote round or
+// a campaign begins, and an election is won.
+// Guards I20.
+func TestElectionTimerRestarts(t *testing.T) {
+	e, err := New("n0", []string{"n0", "n1", "n2"}, Saved{Term: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if eff := e.Step(Receive{From: "n1", Msg: Message{Kind: Vote, Term: 1}}); !eff.ResetElection || e.vote != "n1" {
+		t.Errorf("a vote granted: %+v", eff)
+	}
+	f, err := New("n0", []string{"n0", "n1", "n2"}, Saved{Term: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if eff := f.Step(Fire{ElectionTimer}); !eff.ResetElection || f.role != PreCandidate {
+		t.Errorf("a pre-vote round: %+v", eff)
+	}
+	if eff := f.Step(Receive{From: "n1", Msg: Message{Kind: PreVoteReply, Term: 1, Granted: true}}); !eff.ResetElection || f.role != Candidate {
+		t.Errorf("a campaign: %+v", eff)
+	}
+	c := candidate(t)
+	if eff := c.Step(Receive{From: "n1", Msg: Message{Kind: VoteReply, Term: 2, Granted: true}}); !eff.ResetElection || c.role != Leader {
+		t.Errorf("an election won: %+v", eff)
+	}
+}
+
+// A voter backing off after its singleton failed, told to campaign by the
+// next leader, campaigns again when its election timer fires.
+// Guards I11.
+func TestCandidateBackingOff(t *testing.T) {
+	n := newNet(t, 3)
+	n.elect("n1")
+	n.step("n1", Exited{Term: 1})
+	n.lapse()
+	n.elect("n0")
+	f := n.es["n1"]
+	n.step("n1", Receive{From: "n0", Msg: Message{Kind: TimeoutNow, Term: 2}})
+	n.drop()
+	if f.role != Candidate || !f.backoff {
+		t.Fatalf("n1: %v, backing off %v", f.role, f.backoff)
+	}
+	n.step("n1", Fire{ElectionTimer})
+	if f.role != PreCandidate {
+		t.Errorf("n1: %v", f.role)
+	}
+}
+
+// A resigning leader steps down only once its singleton stopped, and its
+// singleton then checkpoints no more.
+// Guards I10.
+func TestHandOverWaitsForTheSingleton(t *testing.T) {
+	n := newNet(t, 3)
+	e := n.elect("n0")
+	n.step("n0", Resign{})
+	if n.step("n0", Fire{HandOverTimer}); e.role != Leader {
+		t.Fatalf("stepped down while its singleton stops: %v", e.role)
+	}
+	n.step("n0", Exited{Term: 1})
+	if eff := n.step("n0", Checkpoint{Term: 1, Value: []byte("late")}); !eff.NotLeader {
+		t.Errorf("a checkpoint once stopped: %+v", eff)
+	}
+	if n.step("n0", Fire{HandOverTimer}); e.role == Leader {
+		t.Errorf("leads on")
 	}
 }

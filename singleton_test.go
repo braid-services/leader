@@ -3,6 +3,7 @@ package leader_test
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -19,6 +20,7 @@ import (
 // A singleton that crashes ends its node's leadership: the node backs off,
 // the others elect one of themselves, and it starts from the last
 // checkpoint.
+// Guards I11.
 func TestSingletonFailureMovesLeadership(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		w := newWorld(t, "a", "b", "c").started()
@@ -45,6 +47,7 @@ func TestSingletonFailureMovesLeadership(t *testing.T) {
 // A singleton that cannot start ends its node's leadership as a crash does:
 // here a's Singleton fails, and b runs a process of the singleton's name
 // already, so c leads.
+// Guards I11.
 func TestStartFailureMovesLeadership(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		w := newWorld(t, "a", "b", "c")
@@ -67,6 +70,7 @@ func TestStartFailureMovesLeadership(t *testing.T) {
 // A lone voter whose singleton cannot start backs off, campaigns again, and
 // starts none: whether its Singleton fails, the name is taken, or the state
 // it holds does not unmarshal as S.
+// Guards I11.
 func TestSingletonCannotStart(t *testing.T) {
 	saved, err := proto.Marshal(&leaderv1.Saved{Term: 1, Vote: "a", Version: &leaderv1.Version{Term: 1, Seq: 1}, Value: []byte{0xff}})
 	if err != nil {
@@ -103,6 +107,7 @@ func TestSingletonCannotStart(t *testing.T) {
 
 // A node that leads again before its last singleton has exited starts the
 // next once it has; if the new term ends first, the next never starts.
+// Guards I06.
 func TestStartWaitsForThePrevious(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		w := newWorld(t, "a", "b")
@@ -147,9 +152,14 @@ func TestStartWaitsForThePrevious(t *testing.T) {
 		time.Sleep(time.Second)
 		w.heal("a")
 		time.Sleep(10 * time.Second)
-		if w.recorded(fmt.Sprintf("a start %d", last)) {
+		if w.recorded(fmt.Sprintf("a start %d", last)) || !w.recorded(fmt.Sprintf("a exit %d %s", next, leader.ReasonDemoted)) {
 			t.Fatalf("%q", w.events)
 		}
 		w.mustAdd("x", 0, 3)
+		w.mu.Lock()
+		defer w.mu.Unlock()
+		if n := slices.Index(w.events, fmt.Sprintf("a start %d", next)); n < 0 || slices.Contains(w.events[n+1:], w.events[n]) {
+			t.Fatalf("term %d's singleton did not start once: %q", next, w.events)
+		}
 	})
 }

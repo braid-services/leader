@@ -1,0 +1,56 @@
+name: Nightly
+
+# What is too slow for every push: the tests many times over under the race
+# detector, on 1 to 8 CPUs; FuzzCluster for longer than its seed corpus,
+# which CI replays; and FuzzCluster finding each bug of the model's
+# variants, and a shell that sends before its save, put back
+# (scripts/bugs.sh fuzz).
+on:
+  schedule:
+    - cron: "47 3 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  stress:
+    name: stress
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version: "1.27"
+      - name: Test, 25 times on each of 1, 2, 4 and 8 CPUs
+        run: go test -race -count=25 -cpu=1,2,4,8 -timeout=80m ./...
+
+  fuzz:
+    name: fuzz
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version: "1.27"
+      - name: Fuzz for 45 minutes
+        run: go test -run '^$' -fuzz '^FuzzCluster$' -fuzztime 45m .
+      # The input that failed, which the fuzzer wrote under testdata/fuzz, to
+      # add there, where every CI run replays it.
+      - name: Print the failing input
+        if: failure()
+        run: git ls-files --others --exclude-standard testdata/fuzz | while IFS= read -r f; do echo "$f"; cat "$f"; echo; done
+
+  bugs:
+    name: the fuzzer finds each bug
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version: "1.27"
+      - name: Each bug put back, found within 10 minutes
+        run: scripts/bugs.sh fuzz 10m

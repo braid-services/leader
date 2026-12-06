@@ -515,18 +515,23 @@ module election {
     else durable.filter(d => d.version.seq == 0)
 
   // At most one leader per term.
+  // Guards I01.
   val ElectionSafety: bool = elected.forall(a => elected.forall(b => a.term == b.term implies a.leader == b.leader))
   // A voter votes for one candidate per term.
+  // Guards I02.
   val VoteOnce: bool = cast.forall(a => cast.forall(b =>
     (a.voter == b.voter and a.term == b.term) implies a.cand == b.cand))
   // A state a majority held in its leader's term (a checkpoint answered)
   // is in the state of every leader of a later term.
+  // Guards I03.
   val CommittedSurvives: bool = durable.forall(d => elected.forall(e =>
     e.term > d.version.term implies isPrefix(d.value, e.value)))
   // So is the state every singleton started from.
+  // Guards I03.
   val StartedSurvives: bool = started.forall(d => elected.forall(e =>
     e.term > d.version.term implies isPrefix(d.value, e.value)))
   // A singleton runs only once a majority holds the state it started from.
+  // Guards I04.
   val SingletonCommitted: bool = VOTERS.forall(x => {
     val vs = s.v.get(x)
     (vs.role == "leader" and vs.singleton.in(Set("running", "stopping"))) implies vs.commit.term == vs.term

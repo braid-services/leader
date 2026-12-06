@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math/rand/v2"
 	"slices"
 	"sync"
 	"time"
@@ -13,6 +14,7 @@ import (
 	"braid.services/proc"
 	"google.golang.org/protobuf/proto"
 
+	"braid.services/leader/internal/core"
 	leaderv1 "braid.services/leader/proto/braid/leader/v1"
 )
 
@@ -26,10 +28,13 @@ var (
 	// ErrNotLeader is the answer to Lease.Checkpoint once the lease's term
 	// is over, and to Cluster.Resign on a node that does not lead.
 	ErrNotLeader = errors.New("leader: not the leader")
-	// ErrNoSuccessor is Cluster.Resign's answer when no follower took over
-	// in time: the node stepped down anyway, and campaigns again after a
-	// backoff.
-	ErrNoSuccessor = errors.New("leader: no follower took over")
+	// ErrNoSuccessor is Cluster.Resign's answer when the node stepped down
+	// before it handed over: no follower held the singleton's last state
+	// within four election timeouts of the singleton's exit, or of the
+	// Resign if none ran, after which the node backs off before it
+	// campaigns again; or the node lost its quorum or saw a newer term
+	// first.
+	ErrNoSuccessor = errors.New("leader: stepped down before handing over")
 	// ErrNoLeader is Cluster.Call's error when no leader was found before
 	// its ctx ended.
 	ErrNoLeader = errors.New("leader: no leader is known")
@@ -48,8 +53,8 @@ type Cluster struct {
 func ElectorName(cluster string) string { return "leader/" + cluster }
 
 // Spec is a voter's part in an election, and what runs on the leader. S is
-// the singleton's state, which each checkpoint replicates: any proto
-// message, emptypb.Empty for none.
+// the singleton's state, which each checkpoint replicates: a message type,
+// such as *emptypb.Empty for none, or *anypb.Any for any.
 type Spec[S proto.Message] struct {
 	// Cluster names the election and its voters, this node among them.
 	// Required.
@@ -72,14 +77,43 @@ type Spec[S proto.Message] struct {
 	// HeartbeatInterval is how often the leader sends its heartbeats,
 	// shorter than ElectionTimeout. Default 50ms.
 	HeartbeatInterval time.Duration
+
+	// observe, if set, sees each step of the core once its save is done,
+	// before its messages go: FuzzCluster's checker.
+	observe func(node string, eff core.Effects, st core.Status)
+	// jitter draws the random part of a timer, in [0, n): rand.N unless
+	// FuzzCluster's input sets it.
+	jitter func(n time.Duration) time.Duration
+	// delay holds each message to a peer for as long as it says, so that
+	// messages may overtake each other: none unless FuzzCluster's slow
+	// links set it.
+	delay func(peer string) time.Duration
 }
+
+// The defaults of Spec's durations.
+const (
+	defaultElectionTimeout   = 150 * time.Millisecond
+	defaultHeartbeatInterval = 50 * time.Millisecond
+)
 
 // withDefaults is s checked, with its defaults.
 func (s Spec[S]) withDefaults() (Spec[S], error) {
-	s.ElectionTimeout = cmp.Or(s.ElectionTimeout, 150*time.Millisecond)
-	s.HeartbeatInterval = cmp.Or(s.HeartbeatInterval, 50*time.Millisecond)
+	if s.ElectionTimeout < 0 || s.HeartbeatInterval < 0 {
+		return s, fmt.Errorf("leader: Spec.ElectionTimeout (%v) and HeartbeatInterval (%v) must not be negative", s.ElectionTimeout, s.HeartbeatInterval)
+	}
+	s.ElectionTimeout = cmp.Or(s.ElectionTimeout, defaultElectionTimeout)
+	s.HeartbeatInterval = cmp.Or(s.HeartbeatInterval, defaultHeartbeatInterval)
+	if s.jitter == nil {
+		s.jitter = rand.N[time.Duration]
+	}
+	if s.delay == nil {
+		s.delay = func(string) time.Duration { return 0 }
+	}
 	vs := slices.Sorted(slices.Values(s.Cluster.Voters))
+	var zero S
 	switch {
+	case any(zero) == nil:
+		return s, errors.New("leader: the state must be a message type, not an interface: *anypb.Any holds any")
 	case s.Cluster.Name == "":
 		return s, errors.New("leader: Spec.Cluster.Name is required")
 	case len(vs) == 0 || slices.Contains(vs, "") || len(slices.Compact(vs)) != len(s.Cluster.Voters):
@@ -88,7 +122,7 @@ func (s Spec[S]) withDefaults() (Spec[S], error) {
 		return s, errors.New("leader: Spec.Store is required")
 	case s.Singleton == nil:
 		return s, errors.New("leader: Spec.Singleton is required")
-	case s.ElectionTimeout < 0 || s.HeartbeatInterval < 0 || s.HeartbeatInterval >= s.ElectionTimeout:
+	case s.HeartbeatInterval >= s.ElectionTimeout:
 		return s, fmt.Errorf("leader: Spec.HeartbeatInterval (%v) must be shorter than ElectionTimeout (%v)", s.HeartbeatInterval, s.ElectionTimeout)
 	}
 	return s, nil
@@ -212,7 +246,7 @@ func (c Cluster) elector(node string) proc.Addr[proto.Message] {
 // singleton, whose Terminate may still checkpoint, waits for a follower to
 // hold the state, and tells it to campaign at once. It returns once that
 // follower was told, ErrNotLeader if n does not lead, or ErrNoSuccessor if
-// no follower held the state before n stepped down. A word lost on the way
+// n stepped down first. A word lost on the way
 // leaves the others to elect after an election timeout, as after a crash.
 // Call it before stopping a leader's node, for the next leader to start
 // from the singleton's last word.
@@ -237,9 +271,9 @@ func (c Cluster) Resign(ctx context.Context, n *proc.Node) error {
 // while the call waited. The caller decides whether the request is safe to
 // repeat. An answer that is an error is returned as it is.
 //
-// When ctx ends first, the error is ErrNoLeader if no leader was found, and
-// proc.ErrNoProc if the leader runs no process of that name, each joined
-// with ctx's cause.
+// When ctx ends first, the error is ErrNoLeader if no leader was found,
+// joined with the last error met looking for one; and proc.ErrNoProc if
+// the leader runs no process of that name; each joined with ctx's cause.
 func (c Cluster) Call[R proto.Message](ctx context.Context, from proc.Caller, name string, req proto.Message) (R, error) {
 	wait := 10 * time.Millisecond
 	for {
@@ -278,7 +312,7 @@ func (c Cluster) leader(ctx context.Context, from proc.Caller, name string) (str
 		return "", false, err
 	}
 	s, err := c.elector(l).Call[*leaderv1.Status](ctx, from, &leaderv1.Inquire{Name: name})
-	if err != nil || s.GetRole() != leaderv1.Role_ROLE_LEADER || s.GetSingleton() == nil {
+	if s.GetSingleton() == nil { // none on an error; only a leader shows one
 		return "", false, err
 	}
 	return l, s.GetRegistered(), nil
@@ -316,9 +350,7 @@ func (c Cluster) believed(ctx context.Context, from proc.Caller) (string, error)
 	for a := range answers {
 		if a.err != nil {
 			errs = append(errs, a.err)
-			continue
-		}
-		if n++; a.info.Term > best.Term || a.info.Term == best.Term && best.Leader == "" {
+		} else if n++; newer(a.info, best) {
 			best = a.info
 		}
 		if n >= len(c.Voters)/2+1 {
@@ -329,6 +361,12 @@ func (c Cluster) believed(ctx context.Context, from proc.Caller) (string, error)
 		return "", errors.Join(errs...)
 	}
 	return best.Leader, nil
+}
+
+// newer reports whether a voter's answer a tells of a later leader than b:
+// of a newer term, or of the same with b's leader unknown.
+func newer(a, b Info) bool {
+	return a.Term > b.Term || a.Term == b.Term && a.Leader != "" && b.Leader == ""
 }
 
 // nodeOf is the node of a Caller: the node itself, or a process's.

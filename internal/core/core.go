@@ -4,9 +4,10 @@
 // no I/O, starts no goroutine and iterates no map where order shows, so a
 // step depends on the state and the input alone.
 //
-// spec/election.qnt is its model, field for field and transition for
-// transition, and the conformance test replays the model's traces against
-// it, comparing every voter's state after each step.
+// spec/election.qnt is its model, transition for transition and field for
+// field but fails, which only times the backoff; the conformance test
+// replays the model's traces against it, comparing every voter's state
+// after each step.
 package core
 
 import (
@@ -244,13 +245,14 @@ type Status struct {
 	Role      Role
 	Term      uint64
 	Leader    string // the leader of Term it follows or is, or ""
+	Vote      string // whom it voted for in Term, or ""
 	Version   Version
 	Singleton Singleton
 }
 
 // Status reports what e believes.
 func (e *Elector) Status() Status {
-	return Status{Role: e.role, Term: e.term, Leader: e.leader, Version: e.version, Singleton: e.singleton}
+	return Status{Role: e.role, Term: e.term, Leader: e.leader, Vote: e.vote, Version: e.version, Singleton: e.singleton}
 }
 
 // ErrVoters is New's error for a set of voters it cannot use.
@@ -260,7 +262,7 @@ var ErrVoters = errors.New("leader: voters must name this node once each, and no
 // holds: a follower.
 func New(self string, voters []string, saved Saved) (*Elector, error) {
 	vs := slices.Sorted(slices.Values(voters))
-	if len(vs) == 0 || slices.Contains(vs, "") || len(slices.Compact(slices.Clone(vs))) != len(vs) || !slices.Contains(vs, self) {
+	if slices.Contains(vs, "") || len(slices.Compact(slices.Clone(vs))) != len(vs) || !slices.Contains(vs, self) {
 		return nil, fmt.Errorf("%w: %q", ErrVoters, voters)
 	}
 	saved.Value = bytes.Clone(saved.Value)
@@ -299,10 +301,11 @@ func (e *Elector) Step(in Input) Effects {
 	return out
 }
 
-// persist saves the term, the vote and the state when they changed.
+// persist saves the term, the vote and the state when they changed; a
+// version stamps one value.
 func (e *Elector) persist() {
 	now := Saved{Term: e.term, Vote: e.vote, Version: e.version, Value: e.value}
-	if now.Term != e.saved.Term || now.Vote != e.saved.Vote || now.Version != e.saved.Version || !bytes.Equal(now.Value, e.saved.Value) {
+	if now.Term != e.saved.Term || now.Vote != e.saved.Vote || now.Version != e.saved.Version {
 		e.saved = now
 		e.out.Save = &now
 	}

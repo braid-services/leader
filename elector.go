@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"math/rand/v2"
 	"slices"
 	"strconv"
 	"time"
@@ -19,7 +18,7 @@ import (
 
 // elector is the shell around a voter's core.Elector: it turns peers'
 // messages, timers, the singleton's checkpoints and exit, and Resign into
-// inputs, and carries out the effects. It decides nothing.
+// inputs, and carries out the effects. It decides only when timers fire.
 type elector[S proto.Message] struct {
 	spec    Spec[S]
 	p       *proc.Process[proto.Message]
@@ -71,28 +70,21 @@ func (e *elector[S]) run() error {
 		if v != e.self {
 			// Spawn fails only once the node stops, which ends the elector at
 			// its next Receive.
-			a, _ := e.p.Spawn(relay(v, name), proc.LinkParent(), proc.WithLabel("leader relay"))
+			a, _ := e.p.Spawn(relay(v, name, e.spec.delay), proc.LinkParent(), proc.WithLabel("leader relay"))
 			e.relays[v] = a.PID()
 		}
 	}
 	e.arm(core.ElectionTimer, time.Now())
 	for {
-		m, err := e.p.ReceiveTimeout(time.Until(e.next()))
+		m, err := e.p.ReceiveTimeout(time.Until(next(e.timers[:])))
 		switch {
 		case errors.Is(err, context.DeadlineExceeded):
 			err = nil
-		case err != nil:
-			return err
-		default:
+		case err == nil:
 			err = e.handle(m)
 		}
 		if err == nil {
 			err = e.fire(time.Now())
-		}
-		for err == nil && len(e.queue) > 0 {
-			in := e.queue[0]
-			e.queue = e.queue[1:]
-			_, err = e.step(in)
 		}
 		if err != nil {
 			return err
@@ -113,9 +105,10 @@ func (e *elector[S]) load() (core.Saved, error) {
 	return core.Saved{Term: s.GetTerm(), Vote: s.GetVote(), Version: versionOf(s.GetVersion()), Value: s.GetValue()}, nil
 }
 
-// step takes the core a step on in, and carries out its effects. An error
-// is a save that failed: nothing else was done, and the elector ends with
-// it, for its supervisor to start it again from what the Store holds.
+// step takes the core a step on in, and carries out its effects, then
+// steps the inputs they queued the same way. An error is a save that
+// failed: nothing else of its step was done, and the elector ends with it,
+// for its supervisor to start it again from what the Store holds.
 func (e *elector[S]) step(in core.Input) (core.Effects, error) {
 	eff := e.core.Step(in)
 	if eff.Save != nil {
@@ -128,6 +121,9 @@ func (e *elector[S]) step(in core.Input) (core.Effects, error) {
 		if err != nil {
 			return eff, fmt.Errorf("leader: saving to the Store: %w", err)
 		}
+	}
+	if e.spec.observe != nil {
+		e.spec.observe(e.self, eff, e.core.Status())
 	}
 	for _, env := range eff.Send {
 		_ = e.p.SendTo(e.relays[env.To], wireMessage(env.Msg))
@@ -168,12 +164,18 @@ func (e *elector[S]) step(in core.Input) (core.Effects, error) {
 	if eff.Backoff > 0 {
 		e.timers[core.BackoffTimer] = now.Add(e.spec.ElectionTimeout << min(eff.Backoff, 6))
 	}
-	switch leads := e.core.Status().Role == core.Leader; {
-	case leads && e.timers[core.HeartbeatTimer].IsZero():
-		e.timers[core.HeartbeatTimer] = now.Add(e.spec.HeartbeatInterval)
-	case !leads:
+	if e.core.Status().Role != core.Leader {
 		e.timers[core.HeartbeatTimer] = time.Time{}
 		e.timers[core.HandOverTimer] = time.Time{}
+	} else if e.timers[core.HeartbeatTimer].IsZero() {
+		e.timers[core.HeartbeatTimer] = now.Add(e.spec.HeartbeatInterval)
+	}
+	// Then what the effects queued, each a step of its own.
+	if len(e.queue) > 0 {
+		in := e.queue[0]
+		e.queue = e.queue[1:]
+		_, err := e.step(in)
+		return eff, err
 	}
 	return eff, nil
 }
@@ -193,7 +195,7 @@ func (e *elector[S]) arm(t core.Timer, now time.Time) {
 	case core.ElectionTimer:
 		d := e.spec.ElectionTimeout
 		if e.core.Status().Role != core.Leader {
-			d += rand.N(e.spec.ElectionTimeout)
+			d += e.spec.jitter(e.spec.ElectionTimeout)
 		}
 		e.timers[t] = now.Add(d)
 	case core.HeartbeatTimer:
@@ -203,10 +205,10 @@ func (e *elector[S]) arm(t core.Timer, now time.Time) {
 	}
 }
 
-// next is when the next timer fires.
-func (e *elector[S]) next() time.Time {
+// next is when the first of timers that is set fires; zero is unset.
+func next(timers []time.Time) time.Time {
 	var at time.Time
-	for _, t := range e.timers {
+	for _, t := range timers {
 		if !t.IsZero() && (at.IsZero() || t.Before(at)) {
 			at = t
 		}
@@ -214,10 +216,13 @@ func (e *elector[S]) next() time.Time {
 	return at
 }
 
+// due reports whether a timer set to fire at at fires by now.
+func due(at, now time.Time) bool { return !at.IsZero() && !at.After(now) }
+
 // fire steps the core on every timer due by now.
 func (e *elector[S]) fire(now time.Time) error {
 	for t := core.ElectionTimer; t <= core.BackoffTimer; t++ {
-		if at := e.timers[t]; at.IsZero() || at.After(now) {
+		if !due(e.timers[t], now) {
 			continue
 		}
 		e.arm(t, now)
@@ -273,10 +278,10 @@ func (e *elector[S]) handle(m proc.Msg[proto.Message]) error {
 			e.reply(m, nil, ErrNotLeader)
 			return nil
 		}
-		eff, err := e.step(core.Resign{})
-		if err == nil && eff.NotLeader {
+		eff, err := e.step(core.Resign{}) // which saves nothing
+		if eff.NotLeader {
 			e.reply(m, nil, ErrNotLeader)
-		} else if err == nil {
+		} else {
 			e.quits = append(e.quits, m)
 		}
 		return err
@@ -297,10 +302,10 @@ func (e *elector[S]) handle(m proc.Msg[proto.Message]) error {
 		// saw the leader go elect one of themselves once a majority's timers
 		// have fired.
 		st := e.core.Status()
-		if b.GetReason() == proc.ReasonNoConnection || st.Role == core.Leader || st.Leader != b.GetNode() {
+		if b.GetReason() == proc.ReasonNoConnection || st.Leader != b.GetNode() { // a leader's leader is itself
 			return nil
 		}
-		if t := time.Now().Add(rand.N(e.spec.ElectionTimeout / 2)); t.Before(e.timers[core.ElectionTimer]) {
+		if t := time.Now().Add(e.spec.jitter(e.spec.ElectionTimeout / 2)); t.Before(e.timers[core.ElectionTimer]) {
 			e.timers[core.ElectionTimer] = t
 		}
 	}
@@ -361,15 +366,16 @@ func (e *elector[S]) reply(m proc.Msg[proto.Message], resp proto.Message, err er
 	go func() { _ = m.Reply(resp, err) }()
 }
 
-// gone takes the singleton's end, and starts the one waiting, if any.
+// gone takes the singleton's end, and starts the one waiting, if any:
+// that one's term is later, so the core takes no news of the last.
 func (e *elector[S]) gone() error {
 	term := e.single.term
 	e.single = nil
-	_, err := e.step(core.Exited{Term: term})
-	if s := e.pending; err == nil && s != nil {
+	if s := e.pending; s != nil {
 		e.pending = nil
 		e.start(*s)
 	}
+	_, err := e.step(core.Exited{Term: term})
 	return err
 }
 
@@ -382,7 +388,7 @@ func (e *elector[S]) status() *leaderv1.Status {
 		Voters:  slices.Sorted(slices.Values(e.spec.Cluster.Voters)),
 		Version: wireVersion(st.Version),
 	}
-	if e.single != nil && !e.single.stop {
+	if e.single != nil && !e.single.stop { // only a leader's: a step down stops it
 		s.Singleton = e.single.pid.Proto()
 	}
 	return s
@@ -407,7 +413,7 @@ func (e *elector[S]) inspect() map[string]string {
 // relay carries its elector's messages to the elector of node, and
 // monitors it: a send or a monitor that waits for a dial to a node that
 // does not answer holds the relay, not the elector.
-func relay(node, name string) func(*proc.Process[proto.Message]) error {
+func relay(node, name string, delay func(peer string) time.Duration) func(*proc.Process[proto.Message]) error {
 	to := proc.Name{Node: node, Name: name}
 	return func(p *proc.Process[proto.Message]) error {
 		ref := p.Monitor(to)
@@ -423,9 +429,14 @@ func relay(node, name string) func(*proc.Process[proto.Message]) error {
 			default:
 				if _, ok := m.Body.(*leaderv1.Watch); ok {
 					ref = p.Monitor(to)
-					continue
+				} else if d := delay(node); d > 0 { //nomutant:conditionals-boundary,conditionals-negation a message sent this way with no delay is the same, out of order, which the election allows
+					// A slow link, which reorders (Spec.delay).
+					time.AfterFunc(d, func() {
+						_ = proc.Named[proto.Message](node, name).Send(context.Background(), p.Node(), m.Body)
+					})
+				} else {
+					_ = p.SendTo(to, m.Body)
 				}
-				_ = p.SendTo(to, m.Body)
 			}
 		}
 	}

@@ -24,6 +24,7 @@ import (
 // The traces under testdata/traces always run; LEADER_TRACES names a
 // directory of more, which CI fills with fresh seeds.
 
+// Guards I01, I02, I03, I04, I07, I08, I10, I11.
 func TestConformance(t *testing.T) {
 	files, err := filepath.Glob("testdata/traces/*.itf.json.gz")
 	if err != nil {

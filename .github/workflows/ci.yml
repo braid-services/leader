@@ -31,6 +31,9 @@ jobs:
           buf lint
           buf generate
           test -z "$(git status --porcelain -- '*.pb.go')" || (git status --short -- '*.pb.go' && echo "generated code is stale: run buf generate" && exit 1)
+      # Each invariant of docs/INVARIANTS.md is guarded, as its tests say.
+      - name: Invariants
+        run: scripts/invariants.sh
       - name: gofmt
         run: test -z "$(gofmt -l .)" || (gofmt -d . && exit 1)
       - name: Vet

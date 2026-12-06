@@ -3,10 +3,16 @@ package leader
 import (
 	"fmt"
 	"testing"
+	"testing/synctest"
+	"time"
+
+	"google.golang.org/protobuf/proto"
 
 	"braid.services/proc"
+	"braid.services/proc/proctest"
 
 	"braid.services/leader/internal/core"
+	leaderv1 "braid.services/leader/proto/braid/leader/v1"
 )
 
 // Status reports a pre-candidate as a follower: nothing changed for the
@@ -24,9 +30,31 @@ func TestRoles(t *testing.T) {
 	}
 }
 
+// The newest term's leader is believed, and of answers of one term, one
+// that knows its leader.
+// Guards I19.
+func TestNewer(t *testing.T) {
+	for _, c := range []struct {
+		a, b Info
+		want bool
+	}{
+		{Info{Term: 2}, Info{Term: 1, Leader: "a"}, true},
+		{Info{Term: 1, Leader: "a"}, Info{Term: 2}, false},
+		{Info{Term: 1, Leader: "a"}, Info{Term: 1}, true},
+		{Info{Term: 1}, Info{Term: 1, Leader: "a"}, false},
+		{Info{Term: 1, Leader: "a"}, Info{Term: 1, Leader: "a"}, false},
+		{Info{Term: 1}, Info{Term: 1}, false},
+	} {
+		if got := newer(c.a, c.b); got != c.want {
+			t.Errorf("newer(%+v, %+v) = %v", c.a, c.b, got)
+		}
+	}
+}
+
 // A call is asked again only when it never reached the process: a link
 // error that says so, or a full mailbox; an answer never is, whatever its
 // text.
+// Guards I14.
 func TestUnsent(t *testing.T) {
 	for err, want := range map[error]bool{
 		nil:                                      false,
@@ -42,4 +70,87 @@ func TestUnsent(t *testing.T) {
 			t.Errorf("%v: %v", err, got)
 		}
 	}
+}
+
+// The elector wakes for the first timer set, and fires those due.
+// Guards I20.
+func TestTimers(t *testing.T) {
+	t0 := time.Unix(100, 0)
+	for _, c := range []struct {
+		timers []time.Time
+		want   time.Time
+	}{
+		{[]time.Time{{}, {}}, time.Time{}},
+		{[]time.Time{{}, t0.Add(2), t0.Add(1), {}}, t0.Add(1)},
+		{[]time.Time{t0.Add(1), t0.Add(2)}, t0.Add(1)},
+	} {
+		if got := next(c.timers); !got.Equal(c.want) {
+			t.Errorf("next(%v) = %v", c.timers, got)
+		}
+	}
+	if due(time.Time{}, t0) || !due(t0, t0) || !due(t0.Add(-1), t0) || due(t0.Add(1), t0) {
+		t.Error("due")
+	}
+}
+
+// A relay tells its elector when the peer's elector exits, and, told to
+// watch it again, when it exits again.
+// Guards I12.
+func TestRelayWatchesAgain(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c := proctest.New(t, "a", "b")
+		peer := func() proc.PID {
+			a, err := c.Node("b").Spawn(func(p *proc.Process[proto.Message]) error {
+				_, err := p.Receive()
+				return err
+			}, proc.WithName("peer"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			return a.PID()
+		}
+		pid := peer()
+		downs := make(chan string, 4)
+		relays := make(chan proc.Addr[proto.Message], 1)
+		_, err := c.Node("a").Spawn(func(p *proc.Process[proto.Message]) error {
+			r, err := p.Spawn(relay("b", "peer", func(string) time.Duration { return 0 }), proc.LinkParent())
+			if err != nil {
+				return err
+			}
+			relays <- r
+			for {
+				m, err := p.Receive()
+				if err != nil {
+					return err
+				}
+				if d, ok := m.Body.(*leaderv1.PeerDown); ok {
+					downs <- d.GetReason()
+				}
+			}
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		r := <-relays
+		synctest.Wait()
+		for i := range 2 {
+			if err := c.Node("b").Exit(t.Context(), pid, "boom"); err != nil {
+				t.Fatal(err)
+			}
+			synctest.Wait()
+			select {
+			case reason := <-downs:
+				if reason != "boom" {
+					t.Fatalf("exit %d: %s", i, reason)
+				}
+			default:
+				t.Fatalf("exit %d: no PeerDown", i)
+			}
+			pid = peer()
+			if err := r.Send(t.Context(), c.Node("a"), &leaderv1.Watch{}); err != nil {
+				t.Fatal(err)
+			}
+			synctest.Wait()
+		}
+	})
 }

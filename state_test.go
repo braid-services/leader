@@ -52,6 +52,7 @@ func TestSave(t *testing.T) {
 
 // Once its term is over, a lease's Checkpoint fails with ErrNotLeader, and
 // what its Save saves reaches no one.
+// Guards I16.
 func TestDeposedLease(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		w := newWorld(t, "a", "b", "c").started()
@@ -87,6 +88,7 @@ func TestDeposedLease(t *testing.T) {
 
 // Resign hands over: the singleton stops, its Terminate's checkpoint goes
 // to a follower, which campaigns at once, and starts from it.
+// Guards I10.
 func TestResign(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		w := newWorld(t, "a", "b", "c").started()
@@ -111,6 +113,41 @@ func TestResign(t *testing.T) {
 		}
 		w.last = 0
 		w.mustAdd("x", 0, 100)
+	})
+}
+
+// A singleton whose last word is a Save, which does not wait, hands over to
+// a follower once it holds it.
+// Guards I10.
+func TestResignAfterASave(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := newWorld(t, "a", "b", "c").started()
+		w.mustAdd("a", 5, 5)
+		l := w.leaderOf()
+		w.last, w.saveLast = 100, true
+		if err := w.cl.Resign(t.Context(), w.c.Node(l)); err != nil {
+			t.Fatal(err)
+		}
+		w.last = 0
+		w.mustAdd("x", 0, 100)
+		if next := w.leaderOf(); next == l {
+			t.Fatalf("%s leads still", l)
+		}
+	})
+}
+
+// A checkpoint waiting for a majority when its leader is deposed fails with
+// ErrNotLeader.
+// Guards I16.
+func TestCheckpointOfADeposedLeader(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := newWorld(t, "a", "b", "c").started()
+		w.mustAdd("x", 1, 1)
+		l := w.leaderOf()
+		w.cut(l)
+		if err := w.lease(l).Checkpoint(t.Context(), wrapperspb.Int64(7)); !errors.Is(err, leader.ErrNotLeader) {
+			t.Fatalf("%v", err)
+		}
 	})
 }
 

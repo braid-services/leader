@@ -18,11 +18,15 @@ deleted; git keeps it.
 
 Phase 0 is done (2026-12-06): CI runs on the empty module, and
 braid.services serves `braid.services/leader`, which resolves with
-`GOPROXY=direct`. Phases 1 and 2 are done (2026-12-06) but for TLC's first
-run in CI: the model, which TLC checks in its abstract form (D12), and the
-core, which replays the model's traces. Phase 3 is done (2026-12-06): the
-shell and the API, a test for each behaviour of v0.17.0's README within D2,
-and 100% coverage, which CI checks. Phase 4, the simulation, is next.
+`GOPROXY=direct`. Phases 1 and 2 are done (2026-12-06): the model, which
+TLC checks in its abstract form (D12), and the core, which replays the
+model's traces; TLC's first run in CI passed. Phase 3 is done (2026-12-06):
+the shell and the API, a test for each behaviour of v0.17.0's README within
+D2, and 100% coverage, which CI checks. Phases 4, 5 and 6 are done
+(2026-12-06) but for their first runs in CI: the simulation, which finds
+each bug put back within 10 minutes, the map, with both mutation passes
+leaving no survivor unexplained, and the documentation, each claim checked
+against the code. Phase 7, the release, is next.
 
 ## Decisions
 

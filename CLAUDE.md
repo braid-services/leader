@@ -23,7 +23,7 @@ with them.
 - **The core decides, the shell carries out** (D3). The election is a pure
   `Step(state, input) (state, effects)`: no clock, no I/O, no goroutine, no
   map iterated where order shows. Everything that touches proc, time or
-  the disk is in the shell, which decides nothing.
+  the disk is in the shell, which decides only when timers fire.
 - **The model and the core change together** (D4). A change to a
   transition of the core changes `spec/` in the same commit, and the
   conformance replay and TLC must pass on it.

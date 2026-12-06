@@ -79,6 +79,7 @@ func TestMajority(t *testing.T) {
 
 // A voter cut off from the others pre-votes alone, and its pre-votes come
 // to nothing, so its term does not rise: back, it deposes no one.
+// Guards I08.
 func TestPreVoteKeepsTheLeader(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		w := newWorld(t, "a", "b", "c").started()
@@ -103,6 +104,7 @@ func TestPreVoteKeepsTheLeader(t *testing.T) {
 
 // A follower that hears its leader refuses another's campaign: a voter cut
 // off from the leader alone cannot depose it through the third.
+// Guards I09.
 func TestFollowersStick(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		w := newWorld(t, "a", "b", "c").started()
@@ -120,6 +122,7 @@ func TestFollowersStick(t *testing.T) {
 // A leader cut off from the others steps down within two election
 // timeouts, and tells its singleton to exit with ReasonDemoted; the others
 // elect another, which starts from the last checkpoint.
+// Guards I07.
 func TestCutOffLeaderStepsDown(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		w := newWorld(t, "a", "b", "c").started()
@@ -148,6 +151,7 @@ func TestCutOffLeaderStepsDown(t *testing.T) {
 
 // A leader whose node stops is seen gone at once: the others campaign
 // without waiting out an election timeout.
+// Guards I12.
 func TestFailoverOnStop(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		w := newWorld(t, "a", "b", "c").started()
@@ -158,6 +162,30 @@ func TestFailoverOnStop(t *testing.T) {
 		if d := time.Since(start); d >= 150*time.Millisecond {
 			t.Fatalf("a new leader after %v", d)
 		}
+	})
+}
+
+// A follower campaigns early only when its leader's elector exits: not
+// when another voter's does, nor when its link to the leader breaks, which
+// may be a partition the leader outlives.
+// Guards I12.
+func TestFailoverOnlyForTheLeader(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := newWorld(t, "a", "b", "c").started()
+		l := w.leaderOf()
+		f, g := w.others(l)[0], w.others(l)[1]
+		calm := func(d time.Duration) {
+			for range d / time.Millisecond {
+				if role := w.inspect(f)["role"]; role != "follower" {
+					t.Fatalf("%s is a %s", f, role)
+				}
+				time.Sleep(time.Millisecond)
+			}
+		}
+		w.c.Stop(g)
+		calm(200 * time.Millisecond)
+		w.c.Kill(l)
+		calm(90 * time.Millisecond)
 	})
 }
 
@@ -188,6 +216,7 @@ func TestVoterRestarts(t *testing.T) {
 // A voter whose node does not answer, whose dials hang for proc's
 // DialTimeout, holds up only the relays to it: the others' electors go on
 // with their heartbeats, and their leader stays.
+// Guards I13, I19.
 func TestUnansweringVoter(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		// Node.Stop does not end a dial under way: release them before
@@ -213,6 +242,12 @@ func TestUnansweringVoter(t *testing.T) {
 		w.mustAdd("x", 1, 1)
 		l := w.leaderOf("a", "b")
 		term := w.status(l).Term
+		// A majority's answers are enough to find the leader.
+		start := time.Now()
+		w.mustAdd("x", 0, 1)
+		if d := time.Since(start); d > 0 {
+			t.Errorf("x waited %v for c", d)
+		}
 		time.Sleep(20 * time.Second)
 		for _, n := range []string{"a", "b"} {
 			if i := w.status(n); i.Leader != l || i.Term != term {
@@ -227,6 +262,7 @@ func TestUnansweringVoter(t *testing.T) {
 // A caller on a node whose dials hang, for proc's DialTimeout, holds up
 // only its own answer: the elector answers it from a goroutine, and goes on
 // with its heartbeats.
+// Guards I13.
 func TestUnansweringCaller(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		release := make(chan struct{})
@@ -264,10 +300,34 @@ func TestUnansweringCaller(t *testing.T) {
 	})
 }
 
+// A stream of messages that change nothing holds up no heartbeat: the
+// leader stays.
+// Guards I13.
+func TestStrayPeersHoldUpNoHeartbeat(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := newWorld(t, "a", "b", "c").started()
+		l := w.leaderOf()
+		term := w.status(l).Term
+		stray := &leaderv1.Peer{Kind: leaderv1.Kind_KIND_ACK, Term: term}
+		for range 200 {
+			if err := proc.Named[proto.Message](l, leader.ElectorName("count")).Send(t.Context(), w.c.Node("x"), stray); err != nil {
+				t.Fatal(err)
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		for _, n := range w.cl.Voters {
+			if i := w.status(n); i.Leader != l || i.Term != term {
+				t.Fatalf("%+v, after %s of term %d", i, l, term)
+			}
+		}
+	})
+}
+
 // The elector takes a PeerDown only from its relay of that peer, a
 // checkpoint or a resignation only from its own node, and no peer message
 // of a kind it does not know; a call of a message it answers no call of
 // fails at once. Strays change nothing.
+// Guards I17.
 func TestStrayMessages(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		w := newWorld(t, "a", "b", "c").started()
@@ -285,6 +345,20 @@ func TestStrayMessages(t *testing.T) {
 		for _, from := range []string{"x", l} {
 			if err := elector.Send(t.Context(), w.c.Node(from), &leaderv1.PeerDown{Node: f, Reason: proc.ReasonShutdown}); err != nil {
 				t.Fatal(err)
+			}
+		}
+		// Naming the leader, to a follower, it would have it campaign before
+		// the next heartbeat, at times.
+		down := &leaderv1.PeerDown{Node: l, Reason: proc.ReasonShutdown}
+		for range 20 {
+			if err := proc.Named[proto.Message](f, leader.ElectorName("count")).Send(t.Context(), w.c.Node("x"), down); err != nil {
+				t.Fatal(err)
+			}
+			for range 10 {
+				if role := w.inspect(f)["role"]; role != "follower" {
+					t.Fatalf("%s is a %s", f, role)
+				}
+				time.Sleep(time.Millisecond)
 			}
 		}
 		for _, k := range []leaderv1.Kind{leaderv1.Kind_KIND_UNSPECIFIED, leaderv1.Kind_KIND_TIMEOUT_NOW + 1} {

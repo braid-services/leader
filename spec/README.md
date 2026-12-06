@@ -98,7 +98,8 @@ replayed in the whole model, tells.
 
 ## What is not
 
-- Changes to the voter set: v0.2.0 (`PLAN.md`, D8).
+- Changes to the voter set: a later release (`docs/DESIGN.md`, Fixed
+  voters).
 - Time. Timers fire in any order; a lease is a flag the election timer
   clears. So nothing here says two singletons never run at once: a leader
   cut off runs on until its quorum check, while the next one starts.

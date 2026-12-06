@@ -45,7 +45,8 @@ func TestCallFrom(t *testing.T) {
 }
 
 // With no majority, no leader is found: Call gives up when its ctx ends,
-// with ErrNoLeader and ctx's error.
+// with ErrNoLeader, why the voters did not answer, and ctx's error.
+// Guards I07, I19.
 func TestCallWithoutMajority(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		w := newWorld(t, "a", "b", "c").started()
@@ -62,6 +63,9 @@ func TestCallWithoutMajority(t *testing.T) {
 			if !errors.Is(err, leader.ErrNoLeader) || !errors.Is(err, context.DeadlineExceeded) {
 				t.Fatalf("from %s: %v", from, err)
 			}
+			if _, ok := errors.AsType[*proc.LinkError](err); !ok {
+				t.Fatalf("from %s, not why the voters did not answer: %v", from, err)
+			}
 		}
 		if _, err := w.cl.Status(t.Context(), w.c.Node("x"), w.others(l)[0]); err == nil {
 			t.Fatal("a dead voter answered")
@@ -69,9 +73,26 @@ func TestCallWithoutMajority(t *testing.T) {
 	})
 }
 
+// A voter calls the leader its own elector follows, though it reaches no
+// majority of the voters to ask.
+// Guards I19.
+func TestCallFromAVoterCutOffButFromTheLeader(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := newWorld(t, "a", "b", "c", "d", "e").started()
+		l := w.leaderOf()
+		f := w.others(l)[0]
+		for _, o := range append(w.others(l, f), "x") {
+			w.c.Partition(f, o)
+		}
+		time.Sleep(time.Second)
+		w.mustAdd(f, 1, 1)
+	})
+}
+
 // Call waits for the process it names to run on the leader, here one the
 // singleton starts a second after it starts; for a name that never runs,
 // it ends with ctx, and proc.ErrNoProc.
+// Guards I15.
 func TestCallWaitsForTheProcess(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		w := newWorld(t, "a", "b", "c")
@@ -97,6 +118,28 @@ func TestCallWaitsForTheProcess(t *testing.T) {
 		_, err = w.cl.Call[state](ctx, w.c.Node("x"), "nobody", wrapperspb.Int64(1))
 		if !errors.Is(err, proc.ErrNoProc) || errors.Is(err, leader.ErrNoLeader) || !errors.Is(err, context.DeadlineExceeded) {
 			t.Fatalf("a call of no one: %v", err)
+		}
+	})
+}
+
+// A call made while the leader hands over waits for the next leader: the
+// leader's singleton, stopping, is not called.
+// Guards I15.
+func TestCallDuringHandOver(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := newWorld(t, "a", "b", "c").started()
+		w.mustAdd("x", 2, 2)
+		w.termDelay = time.Second
+		l := w.leaderOf()
+		resigned := make(chan error, 1)
+		go func() { resigned <- w.cl.Resign(t.Context(), w.c.Node(l)) }()
+		time.Sleep(10 * time.Millisecond) // the singleton is stopping
+		w.mustAdd("x", 1, 3)
+		if err := <-resigned; err != nil {
+			t.Fatal(err)
+		}
+		if next := w.leaderOf(); next == l {
+			t.Fatalf("%s leads still", l)
 		}
 	})
 }
@@ -143,6 +186,7 @@ func TestCallUnsentIsRepeated(t *testing.T) {
 // leader dies fails with the broken link, one whose singleton exits before
 // it answers with proc.ErrNoProc, and one answered with an error returns
 // that error.
+// Guards I14.
 func TestCallIsNotRepeated(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		w := newWorld(t, "a", "b", "c").started()

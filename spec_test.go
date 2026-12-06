@@ -3,13 +3,17 @@ package leader_test
 import (
 	"context"
 	"strings"
+	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
 
-	"braid.services/actor"
+	"google.golang.org/protobuf/proto"
 
+	"braid.services/actor"
 	"braid.services/leader"
+	"braid.services/proc"
+	"braid.services/proc/proctest"
 )
 
 // A spec missing what it needs, or with timings that cannot work, is
@@ -30,8 +34,9 @@ func TestSpecRefused(t *testing.T) {
 			{"no store", func(s *leader.Spec[state]) { s.Store = nil }, "Store is required"},
 			{"no singleton", func(s *leader.Spec[state]) { s.Singleton = nil }, "Singleton is required"},
 			{"slow heartbeats", func(s *leader.Spec[state]) { s.HeartbeatInterval = time.Second }, "shorter than"},
-			{"a negative timeout", func(s *leader.Spec[state]) { s.ElectionTimeout = -time.Second }, "shorter than"},
-			{"a negative interval", func(s *leader.Spec[state]) { s.HeartbeatInterval = -time.Second }, "shorter than"},
+			{"heartbeats as slow", func(s *leader.Spec[state]) { s.ElectionTimeout, s.HeartbeatInterval = time.Second, time.Second }, "shorter than"},
+			{"a negative timeout", func(s *leader.Spec[state]) { s.ElectionTimeout = -time.Second }, "negative"},
+			{"a negative interval", func(s *leader.Spec[state]) { s.HeartbeatInterval = -time.Second }, "negative"},
 		} {
 			s := w.spec("a")
 			c.edit(&s)
@@ -41,6 +46,12 @@ func TestSpecRefused(t *testing.T) {
 			if _, err := leader.Child("election", s); err == nil || !strings.Contains(err.Error(), c.want) {
 				t.Errorf("%s: Child: %v", c.name, err)
 			}
+		}
+		anyState := leader.Spec[proto.Message]{Cluster: w.cl, Store: leader.Memory(), Singleton: func(*leader.Lease[proto.Message], proto.Message) (actor.ChildSpec, error) {
+			return actor.ChildSpec{}, nil
+		}}
+		if _, err := leader.Start(w.c.Node("a"), anyState); err == nil || !strings.Contains(err.Error(), "message type") {
+			t.Errorf("an interface for the state: %v", err)
 		}
 		if _, err := leader.Start(w.c.Node("x"), w.spec("a")); err == nil || !strings.Contains(err.Error(), "not among the voters") {
 			t.Errorf("x started: %v", err)
@@ -70,11 +81,28 @@ func TestChild(t *testing.T) {
 	})
 }
 
-// Child on a node that does not vote starts no elector: its supervisor
-// gives up.
+// exits records the reasons the processes named name exit with.
+type exits struct {
+	proc.NopHooks
+	name    string
+	mu      sync.Mutex
+	reasons []string
+}
+
+func (h *exits) OnExit(i proc.Info, reason string) {
+	if i.Name == h.name {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		h.reasons = append(h.reasons, reason)
+	}
+}
+
+// Child on a node that does not vote starts no elector, which says why:
+// its supervisor gives up.
 func TestChildOnANonVoter(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		w := newWorld(t, "a")
+		h := &exits{name: leader.ElectorName("count")}
+		w := newWorldWith(t, []proctest.Option{proctest.WithHooks(h)}, "a")
 		child, err := leader.Child("election", w.spec("a"))
 		if err != nil {
 			t.Fatal(err)
@@ -87,6 +115,11 @@ func TestChildOnANonVoter(t *testing.T) {
 		defer cancel()
 		if _, err := w.c.Node("x").Wait(ctx, sup); err != nil {
 			t.Fatal(err)
+		}
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		if len(h.reasons) == 0 || !strings.Contains(h.reasons[0], "voters must name this node") {
+			t.Fatalf("%q", h.reasons)
 		}
 	})
 }
