@@ -25,12 +25,13 @@ braid.services serves `braid.services/leader`, which resolves with
 | # | Decision | Consequence |
 |---|---|---|
 | D1 | Module `braid.services/leader`, package `leader` at its root. The repository is github.com/braid-services/leader, and braid.services serves the import path | The site's `src/modules.ts` lists the module, as a prerelease until v0.1.0, and `src/content/strands.ts` no longer does |
-| D2 | v0.1.0 has a fixed set of `Voters`, pre-vote, check-quorum step-down, followers that stick to a leader they heard from, hand-over by `Resign`, checkpoints carried to the next leader, and a `Store` of each voter's term, vote and state. It has not v0.17.0's dynamic view (`Peers`, `Membership`, `MinClusterSize`, ghosts, `GhostTTL`), which by v0.17.0's own README elects two leaders when views differ; nor `Cordon`, `Uncordon`, `Transfer` or `Confirm` | Less to model and to get wrong. Each feature left out comes later with its part of the model, in a minor release (After) |
+| D2 | v0.1.0 has a fixed set of `Voters`, pre-vote, check-quorum step-down, followers that stick to a leader they heard from, hand-over by `Resign`, checkpoints carried to the next leader, and a `Store` of each voter's term, vote and state. It has not v0.17.0's dynamic view (`Peers`, `Membership`, `MinClusterSize`, ghosts, `GhostTTL`), which by v0.17.0's own README elects two leaders when views differ; nor `Cordon`, `Uncordon`, `Transfer` or `Confirm` | Less to model and to get wrong. Each feature left out comes later with its part of the model, in a minor release (After). Changing `Voters` means stopping every voter first; D8 is the way to clusters whose nodes come and go |
 | D3 | The election is a pure core: one voter's elector as `Step(state, input) (state, effects)`. Inputs are a peer's message, a timer that fired, a save done, the singleton's start or exit; effects are messages to send, a state to save, timers to set, the singleton to start or stop. The core reads no clock, does no I/O, starts no goroutine, and iterates no map where order shows. The elector process is the shell around it: it turns messages and timers into inputs and carries out effects, and sends what tells of a vote or an acknowledgement only once its save is done | Nothing outside the core decides the election. The core is what the model drives (D4); the shell is what the simulation tests |
 | D4 | Verified three ways. **The model**: `spec/`, in Quint, as proc's `spec/` is: voters whose messages are lost, duplicated and reordered, partitions, crashes and restarts that keep what the Store holds; TLC checks its properties over a bounded state space, its witnesses are reached, and a variant with each known bug breaks the property that names it. **Conformance**: traces `quint run --mbt` generates are replayed against the core, action by action, its state compared with the model's after each step. **Simulation**: a fuzz target reads bytes as operations on a `proctest` cluster in a `testing/synctest` bubble (partitions, kills, restarts, `Resign`, checkpoints, a singleton that fails) and checks the model's properties on what the cluster did, and that a leader is elected once it is whole and quiet. Then, as in proc, actor, etcd and otel: `docs/INVARIANTS.md` with **Guards** and **Model** items, coverage at 100%, mutation testing in two passes | CI checks the model quickly on every push (typecheck, replays, the conformance replay), TLC weekly, as proc's `model.yml` does; the fuzz corpus on every push, the fuzzer nightly. A change to a core transition changes `spec/` in the same commit |
-| D5 | Dependencies: the standard library, braid.services/proc, braid.services/actor (the singleton is an `actor.ChildSpec`, the elector runs under a supervisor) and protobuf. Not floatdrop/fsm: the core is the state machine. For the tests, proc's `proctest`. Tools: Quint 0.35.0, and Java 21 for TLC, as proc's | What leader needs of proc or actor is changed there, not worked around here |
+| D5 | Dependencies: the standard library, braid.services/proc, braid.services/actor (the singleton is an `actor.ChildSpec`, the elector runs under a supervisor) and protobuf. Not floatdrop/fsm, which v0.17.0's roles were built on: the model is the checked spec of every transition, and each of its actions is one Go function, read beside it. An fsm table would be a second spec, unchecked, of the roles alone: the rules that keep the election safe (one vote per term, to a candidate whose state is as recent, a majority, a newer term) sat in its guards and actions, and one action of the model was spread over its enter and exit hooks. For the tests, proc's `proctest`. Tools: Quint 0.35.0, and Java 21 for TLC, as proc's | What leader needs of proc or actor is changed there, not worked around here. The README's diagrams of the roles, which fsm drew, go |
 | D6 | Written anew, with a fresh history and no import commit. The wire is protobuf package `braid.leader.v1`, which nothing of grpcproc's speaks | v0.17.0's tests are read for the cases they cover, and its README for the behaviour to keep; `CHANGES.md` says how to move from it |
 | D7 | The first tag is v0.1.0, and requires proc v0.1.0 and actor v0.1.1 or later | Never tag a version not meant to exist, as the proxy keeps it |
+| D8 | The way to clusters whose nodes come and go, as in Kubernetes. With v0.1.0 the voters are a StatefulSet, whose pods keep their names and volumes: `Voters` names them, and `File` keeps each one's term and vote on its volume. The rest of the application, in a Deployment, scales freely, takes no part in the election, and reaches the singleton with `Call`. v0.2.0 changes the voter set as Raft does: the set travels in the replicated state, the leader changes it one voter at a time, each change agreed by a majority before the next, a node joins as a non-voter until it has caught up, and the leader may follow proc's `Membership`. It is modelled first: Raft's own single-server change had a bug found after publication, a leader changing the set before it committed in its own term, which goes into the model as a bug variant | v0.1.0's model and core read a voter's set from what it holds, not from a constant, so v0.2.0 adds actions, not a new shape. `Call` and `Status` work from a node outside `Voters` (Phase 3). With changes, losing a majority of the voters at once stalls the election until an operator acts; v0.17.0's dynamic view elected a leader there, at the price of two |
 
 ## Open questions
 
@@ -61,7 +62,7 @@ module outside the repository.
 ## Phase 1: the model
 
 `spec/election.qnt`: a fixed set of voters (three, a parameter), each with
-its term, its vote, its role (follower, pre-candidate, candidate, leader),
+the set as it holds it (D8), its term, its vote, its role (follower, pre-candidate, candidate, leader),
 the leader it follows, the version of the state it holds (term and
 sequence), the votes and acknowledgements it counted, and what it saved;
 the messages in flight as a set, so that any may be lost, duplicated or
@@ -107,8 +108,9 @@ effect that tells of it goes out; the singleton under actor's supervisor,
 started when this node leads and told to exit with `demoted` when it stops
 leading, with a backoff after a singleton that failed. The API: `Spec`,
 `Start` and `Child`, `Lease` (`Term`, `Checkpoint`, `Save`), `Call`,
-`Status`, `Resign`, and the errors. Tests on `proctest` clusters in
-synctest bubbles.
+`Status`, `Resign`, and the errors. `Call` and `Status` work from a node
+that is not a voter, given the voters' names (D8). Tests on `proctest`
+clusters in synctest bubbles.
 
 Done when: v0.17.0's README's behaviour within D2 has a test each, and
 coverage is 100%.
@@ -156,6 +158,7 @@ since it is deleted at the tag; the site's prerelease note goes.
 
 ## After
 
-`Cordon` and `Uncordon`, `Transfer` to a named node, `Confirm`, otel's
-`ObserveLeader`, and the dynamic view if it is wanted at all: each with
-its part of the model, its tests and its release.
+Changes to the voter set (D8), in v0.2.0. `Cordon` and `Uncordon`,
+`Transfer` to a named node, `Confirm` and otel's `ObserveLeader`. Each
+with its part of the model, its tests and its release. v0.17.0's dynamic
+view does not come back: D8 replaces it.
