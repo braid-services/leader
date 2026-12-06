@@ -194,3 +194,59 @@ func TestElectionTimerJitter(t *testing.T) {
 		}
 	})
 }
+
+// idle is a singleton that does nothing.
+type idle struct {
+	actor.CallsOnly[*emptypb.Empty]
+}
+
+func (idle) HandleCall(*proc.Process[*emptypb.Empty], proc.Msg[*emptypb.Empty]) (proto.Message, error) {
+	return &emptypb.Empty{}, nil
+}
+
+// A follower whose leader's node stops campaigns within half an election
+// timeout, at the jitter's draw: with each voter's jitter fixed, one of
+// them leads within half an election timeout of the stop.
+// Guards I12.
+func TestFailoverWithinHalfAnElectionTimeout(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c := proctest.New(t, "a", "b", "c")
+		var mu sync.Mutex
+		led := map[uint64]string{} // by term
+		var at time.Time           // when the last term's leader was elected
+		for node, share := range map[string]time.Duration{"a": 0, "b": 9, "c": 8} {
+			_, err := Start(c.Node(node), Spec[*emptypb.Empty]{
+				Cluster: Cluster{Name: "failover", Voters: []string{"a", "b", "c"}},
+				Store:   Memory(),
+				Singleton: func(*Lease[*emptypb.Empty], *emptypb.Empty) (actor.ChildSpec, error) {
+					return actor.Child("idle", func() *idle { return &idle{} }), nil
+				},
+				jitter: func(n time.Duration) time.Duration { return n * share / 10 },
+				observe: func(node string, _ core.Effects, st core.Status) {
+					mu.Lock()
+					defer mu.Unlock()
+					if _, ok := led[st.Term]; st.Role == core.Leader && !ok {
+						led[st.Term], at = node, time.Now()
+					}
+				},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		time.Sleep(time.Second)
+		mu.Lock()
+		if len(led) != 1 || led[1] != "a" {
+			t.Fatalf("%v", led)
+		}
+		mu.Unlock()
+		stop := time.Now()
+		c.Stop("a")
+		time.Sleep(time.Second)
+		mu.Lock()
+		defer mu.Unlock()
+		if d := at.Sub(stop); len(led) != 2 || led[2] == "a" || d > defaultElectionTimeout/2 {
+			t.Fatalf("%v, the last %v after the stop", led, d)
+		}
+	})
+}

@@ -244,12 +244,16 @@ campaigns within half an election timeout instead of waiting out its own.
 - **Enforced by:** `relay` (its monitor, `PeerDown`, `Watch`), `handle`
   (`PeerDown`)
 - **Guards:** TestFailoverOnStop, TestFailoverOnlyForTheLeader,
-  TestRelayWatchesAgain
+  TestRelayWatchesAgain, TestFailoverWithinHalfAnElectionTimeout
 - **Broken on purpose:** a `PeerDown` left the timer as it was:
   TestFailoverOnStop. A `PeerDown` of a broken link, or of another voter
   than the leader, moved it: nothing failed; TestFailoverOnlyForTheLeader
   was written. The relay did not monitor the peer again when told to:
-  nothing failed; TestRelayWatchesAgain was written.
+  nothing failed; TestRelayWatchesAgain was written. The draw was of two
+  election timeouts, not half of one: TestFailoverOnStop locally, by its
+  random draws, but on a CI runner not once;
+  TestFailoverWithinHalfAnElectionTimeout was written, with each voter's
+  jitter fixed.
 
 ## I13 No peer and no caller holds up the elector
 
