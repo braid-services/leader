@@ -6,20 +6,26 @@ whether voters of the last release and the new one can share an election;
 a change to what a `Store` holds says whether the new release loads what
 the last one saved.
 
-## v0.1.1 (2026-12-06)
+## v0.1.1 (2026-12-07)
 
 Nothing breaks: the API, the wire and what a Store holds are v0.1.0's.
 
-- **Fixed:** `Cluster.Resign`'s documentation. On a node that runs no
-  elector for the cluster, because it does not vote or its elector is
-  restarting, `Resign` returns `proc.ErrNoProc`, not `ErrNotLeader`. A
-  hand-over tells a follower to campaign at once; the follower may still
-  lose the election.
+- **Fixed:** the documentation, which claimed more than the code does;
+  the code is v0.1.0's.
+  - `Cluster.Resign` on a node that runs no elector for the cluster,
+    because it does not vote or its elector is restarting, returns
+    `proc.ErrNoProc`, not `ErrNotLeader`.
+  - A hand-over tells a follower to campaign at once; the follower may
+    still lose the election.
+  - The followers of a leader whose node stops campaign within half an
+    election timeout only if no heartbeat it sent before it stopped
+    reaches them after the news. Such a heartbeat restarts their timers,
+    and they elect after an election timeout, as when a link breaks.
 - **Tests:** a follower's election timer fires at the jitter's draw after
-  the election timeout, and a follower whose leader's node stops leads
-  within half an election timeout. Each is checked with the jitter fixed,
-  where the tests before caught a break only when random draws fell
-  their way.
+  the election timeout, and a follower whose leader's node stops between
+  heartbeats leads within half an election timeout. Each is checked with
+  the jitter fixed, where the tests before caught a break only when
+  random draws fell their way.
 
 ## v0.1.0 (2026-12-06)
 

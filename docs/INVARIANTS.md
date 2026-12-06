@@ -239,7 +239,9 @@ with each failure in a row, while the others elect one of themselves.
 ## I12 The followers of a leader whose elector exits campaign at once
 
 A follower whose relay sees its leader's elector exit, not its link break,
-campaigns within half an election timeout instead of waiting out its own.
+campaigns within half an election timeout instead of waiting out its own,
+unless a heartbeat the leader sent before it exited arrives after the news
+and restarts the timer: then it waits out its own, as when a link breaks.
 
 - **Enforced by:** `relay` (its monitor, `PeerDown`, `Watch`), `handle`
   (`PeerDown`)
@@ -364,8 +366,8 @@ A voter's election timer restarts when it hears its leader, grants a
 vote, begins a pre-vote round or a campaign, wins, or steps down from
 leading, so that it campaigns only after an election timeout with no such
 news, and a leader checks its quorum every election timeout from its
-election. A follower's fires at a random time between one and two
-election timeouts. The elector wakes for the first timer set, and fires
+election. Armed on a voter that does not lead, it fires at a random time
+between one and two election timeouts, unless I12 brings it forward. The elector wakes for the first timer set, and fires
 every one due.
 
 - **Enforced by:** `Effects.ResetElection` (`onHeartbeat`, `onVote`,

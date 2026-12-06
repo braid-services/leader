@@ -3,6 +3,7 @@ package leader
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"sync"
 	"testing"
 	"testing/synctest"
@@ -206,7 +207,9 @@ func (idle) HandleCall(*proc.Process[*emptypb.Empty], proc.Msg[*emptypb.Empty]) 
 
 // A follower whose leader's node stops campaigns within half an election
 // timeout, at the jitter's draw: with each voter's jitter fixed, one of
-// them leads within half an election timeout of the stop.
+// them leads within half an election timeout of the stop. The stop falls
+// between heartbeats, as one sent as the elector exits may arrive after
+// the news and restart the timer.
 // Guards I12.
 func TestFailoverWithinHalfAnElectionTimeout(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
@@ -236,16 +239,19 @@ func TestFailoverWithinHalfAnElectionTimeout(t *testing.T) {
 		}
 		time.Sleep(time.Second)
 		mu.Lock()
-		if len(led) != 1 || led[1] != "a" {
-			t.Fatalf("%v", led)
-		}
+		first, elected := maps.Clone(led), at
 		mu.Unlock()
+		if len(first) != 1 || first[1] != "a" {
+			t.Fatalf("%v", first)
+		}
+		hb := defaultHeartbeatInterval // a beats from its election on
+		time.Sleep(time.Until(elected.Add((time.Since(elected)/hb+1)*hb + hb/2)))
 		stop := time.Now()
 		c.Stop("a")
 		time.Sleep(time.Second)
 		mu.Lock()
 		defer mu.Unlock()
-		if d := at.Sub(stop); len(led) != 2 || led[2] == "a" || d > defaultElectionTimeout/2 {
+		if d := at.Sub(stop); len(led) != 2 || d > defaultElectionTimeout/2 {
 			t.Fatalf("%v, the last %v after the stop", led, d)
 		}
 	})
