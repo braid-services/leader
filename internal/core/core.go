@@ -239,6 +239,20 @@ type Elector struct {
 	out Effects
 }
 
+// Status is what an elector believes, for the shell to act on and report.
+type Status struct {
+	Role      Role
+	Term      uint64
+	Leader    string // the leader of Term it follows or is, or ""
+	Version   Version
+	Singleton Singleton
+}
+
+// Status reports what e believes.
+func (e *Elector) Status() Status {
+	return Status{Role: e.role, Term: e.term, Leader: e.leader, Version: e.version, Singleton: e.singleton}
+}
+
 // ErrVoters is New's error for a set of voters it cannot use.
 var ErrVoters = errors.New("leader: voters must name this node once each, and nothing empty")
 

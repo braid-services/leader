@@ -137,8 +137,8 @@ func TestElectionStartsSingleton(t *testing.T) {
 	}
 	n.flush()
 	e := n.es["n0"]
-	if e.role != Leader || e.term != 1 || e.version != (Version{1, 0}) || e.singleton != Running {
-		t.Fatalf("n0: %v term %d %v %v", e.role, e.term, e.version, e.singleton)
+	if st := e.Status(); st != (Status{Role: Leader, Term: 1, Leader: "n0", Version: Version{1, 0}, Singleton: Running}) {
+		t.Fatalf("n0: %+v", st)
 	}
 	for _, f := range []string{"n1", "n2"} {
 		if g := n.es[f]; g.leader != "n0" || !g.heard || g.version != (Version{1, 0}) || n.store[f].Term != 1 {

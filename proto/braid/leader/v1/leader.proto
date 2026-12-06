@@ -1,0 +1,113 @@
+// braid.leader.v1 is what braid.services/leader's electors say to each
+// other, and what they are called with.
+syntax = "proto3";
+
+package braid.leader.v1;
+
+import "braid/proc/v1/proc.proto";
+
+option go_package = "braid.services/leader/proto/braid/leader/v1;leaderv1";
+
+// Version orders the singleton's states: the term of the leader that wrote
+// one, and its checkpoint in that term (0: the state it was elected with).
+message Version {
+  uint64 term = 1;
+  uint64 seq = 2;
+}
+
+// Kind is what a Peer message is.
+enum Kind {
+  KIND_UNSPECIFIED = 0;
+  KIND_PRE_VOTE = 1;
+  KIND_PRE_VOTE_REPLY = 2;
+  KIND_VOTE = 3;
+  KIND_VOTE_REPLY = 4;
+  KIND_HEARTBEAT = 5;
+  KIND_ACK = 6;
+  KIND_TIMEOUT_NOW = 7;
+}
+
+// Peer is one elector's message to another's.
+message Peer {
+  Kind kind = 1;
+  uint64 term = 2;
+  // A reply's: the vote or the pre-vote is granted.
+  bool granted = 3;
+  // A vote request's: it follows a TimeoutNow, so leases do not hold it back.
+  bool transfer = 4;
+  // A heartbeat's: it carries the state, version and value.
+  bool has_state = 5;
+  Version version = 6;
+  // The singleton's state, marshalled.
+  bytes value = 7;
+}
+
+// Saved is what a Store holds: an elector's term, its vote in it, and the
+// state it holds.
+message Saved {
+  uint64 term = 1;
+  // The node voted for, or empty.
+  string vote = 2;
+  Version version = 3;
+  bytes value = 4;
+}
+
+// Checkpoint is the leader's singleton's state for term. Called, it is
+// answered with Checkpointed once a majority holds it; sent, with nothing.
+message Checkpoint {
+  uint64 term = 1;
+  bytes value = 2;
+}
+
+// Checkpointed answers a Checkpoint.
+message Checkpointed {
+  Version version = 1;
+}
+
+// Resign asks the leader to hand over. Answered with Resigned once the
+// follower it hands over to has been told to campaign.
+message Resign {}
+
+// Resigned answers Resign.
+message Resigned {}
+
+// Role is what an elector is to its cluster.
+enum Role {
+  ROLE_UNSPECIFIED = 0;
+  ROLE_FOLLOWER = 1;
+  ROLE_CANDIDATE = 2;
+  ROLE_LEADER = 3;
+}
+
+// Inquire asks an elector what it believes. Answered with Status.
+message Inquire {
+  // A name to look up on the elector's node, if any.
+  string name = 1;
+}
+
+// Status is what an elector believes.
+message Status {
+  Role role = 1;
+  uint64 term = 2;
+  // The leader's node, or empty while none is known.
+  string leader = 3;
+  repeated string voters = 4;
+  // The singleton, on the leader, once it runs.
+  braid.proc.v1.PID singleton = 5;
+  // The version of the state this elector holds.
+  Version version = 6;
+  // Whether a process is registered as the Inquire's name on this node.
+  bool registered = 7;
+}
+
+// The messages below pass between a node's own processes only.
+
+// PeerDown tells the elector a relay's peer elector is gone, or cannot be
+// reached.
+message PeerDown {
+  string node = 1;
+  string reason = 2;
+}
+
+// Watch asks a relay to monitor its peer elector again.
+message Watch {}
