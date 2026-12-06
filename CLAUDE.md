@@ -7,24 +7,20 @@ set of braid.services/proc nodes, runs a singleton on it, and carries the
 singleton's state to the next leader by checkpoints: Raft's election
 without the log.
 
-It is written anew from floatdrop/grpcproc v0.17.0's leader package, whose
-README is the reference for the protocol and the API; grpcproc is frozen:
-nothing is fixed there. [`PLAN.md`](PLAN.md) is the plan. Its decisions are
-settled; its phases say what comes next and when each is done. Read it
-before starting work, and keep it current: an open question that is
-settled moves into the decisions table, and a phase's step that changes is
-changed there first.
-
-The layout and the architecture arrive with the code, and `docs/DESIGN.md`
-with them.
+It was written anew from floatdrop/grpcproc v0.17.0's leader package;
+grpcproc is frozen: nothing is fixed there. `docs/DESIGN.md` has the
+layout and why each part is as it is, `docs/INVARIANTS.md` every promise
+with the code that keeps it and the tests that guard it, `spec/` the
+model, and `RELEASING.md` how a release is made. Read DESIGN before
+starting work, and keep all four current.
 
 ## Working rules
 
-- **The core decides, the shell carries out** (D3). The election is a pure
+- **The core decides, the shell carries out.** The election is a pure
   `Step(state, input) (state, effects)`: no clock, no I/O, no goroutine, no
   map iterated where order shows. Everything that touches proc, time or
   the disk is in the shell, which decides only when timers fire.
-- **The model and the core change together** (D4). A change to a
+- **The model and the core change together.** A change to a
   transition of the core changes `spec/` in the same commit, and the
   conformance replay and TLC must pass on it.
 - **Target modern Go.** Invoke the `modern-go-guidelines:use-modern-go` skill
@@ -36,7 +32,7 @@ with them.
   `slices.Contains`, `slices.SortFunc`, `maps.Keys`, `cmp.Or`, `errors.Join`,
   `sync.OnceValue`. If a builtin or stdlib function does it, call it.
 - **Dependencies are the standard library, braid.services/proc,
-  braid.services/actor and protobuf** (D5); for the tests, proc's
+  braid.services/actor and protobuf**; for the tests, proc's
   `proctest`. What leader needs of proc or actor is changed there, in
   github.com/braid-services, not worked around here.
 - **Names on the wire say `braid`, names seen from Go say `leader`:** the
