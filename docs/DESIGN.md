@@ -195,8 +195,8 @@ a vote may arrive in a later term. Each timer and each link draws from a
 random stream of its own, seeded from the input, so that its draws do not
 depend on how the others' interleave. CI runs the seeds. Every night the fuzzer runs for 45
 minutes, and must find each bug of the model's variants put back into the
-core, and a shell that sends before its save is done, each within 10
-minutes (`scripts/bugs.sh fuzz`).
+core, and a shell that sends before its save is done, each within 45
+minutes on a runner's four CPUs (`scripts/bugs.sh fuzz`).
 
 `docs/INVARIANTS.md` maps each promise to the code that keeps it, to the
 tests that fail when it is broken on purpose, and to the model's

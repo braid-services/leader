@@ -10,6 +10,7 @@
 #                               (default 10m), in a copy of the tree whose
 #                               corpus passes, each bug from the tracked
 #                               corpus alone
+#   scripts/bugs.sh list        the names of the bugs fuzz puts back
 #
 # BUGS, a comma-separated list of names, puts only those back.
 set -uo pipefail
@@ -18,9 +19,9 @@ root=$(cd "$(dirname "$0")/.." && pwd)
 mode=${1:-tests}
 fuzztime=${2:-10m}
 case $mode in
-tests | fuzz) ;;
+tests | fuzz | list) ;;
 *)
-  echo "usage: scripts/bugs.sh [tests | fuzz [time]]" >&2
+  echo "usage: scripts/bugs.sh [tests | fuzz [time] | list]" >&2
   exit 2
   ;;
 esac
@@ -58,6 +59,10 @@ ran=,
 # with fuzz, by FuzzCluster breaking property.
 bug() {
   local name=$1 property=$2 file=$tree/$3 expr=$4
+  if [ "$mode" = list ]; then
+    echo "$name"
+    return 0
+  fi
   [[ -z ${BUGS:-} || ,$BUGS, == *,$name,* ]] || return 0
   ran=$ran$name,
   perl -0pe "$expr" "$file" >"$tmp/$name.go"
@@ -102,12 +107,13 @@ bug transferSkipsVote ElectionSafety $core 's/e\.campaign\(true\)\n/e.campaign(t
 bug olderState CommittedSurvives $core 's/m\.HasState && m\.Version\.Newer\(e\.version\)/m.HasState && m.Version != e.version/'
 bug olderStateVote CommittedSurvives $core 's/ && m\.Version\.AtLeast\(e\.version\)//g'
 bug startUncommitted SingletonCommitted $core 's/e\.commit, e\.singleton, e\.resigning = Version\{\}, NotStarted, false\n\te\.out\.ResetElection = true/e.commit, e.singleton, e.resigning = Version{}, Running, false\n\te.out.Start = &Start{Term: e.term, Value: e.value}\n\te.out.ResetElection = true/'
-if [ "$mode" = fuzz ]; then
+if [ "$mode" != tests ]; then
   # The shell sends what a step says before the step's save is done: what
   # was lost with the save is seen as never done (docs/INVARIANTS.md, I05).
   bug sendBeforeSave 'ElectionSafety|CommittedSurvives|SingletonCommitted' elector.go 's/(eff := e\.core\.Step\(in\)\n)/$1\tfor _, env := range eff.Send {\n\t\t_ = e.p.SendTo(e.relays[env.To], wireMessage(env.Msg))\n\t}\n/; s/\t\t_ = e\.p\.SendTo\(e\.relays\[env\.To\], wireMessage\(env\.Msg\)\)\n(\t\tif env)/$1/'
 fi
 
+[ "$mode" != list ] || exit 0
 bugs=${BUGS:-}
 for name in ${bugs//,/ }; do
   [[ $ran == *,$name,* ]] || fail "$name: no such bug"

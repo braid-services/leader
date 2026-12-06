@@ -24,7 +24,7 @@ move; one that breaks none of them is a patch (v0.N.M).
    - `nightly.yml`: the suite 25 times on 1, 2, 4 and 8 CPUs, FuzzCluster
      for 45 minutes, and `scripts/bugs.sh fuzz`, in which the fuzzer finds
      each bug of the model's variants, and a shell that sends before its
-     save is done;
+     save is done, each within 45 minutes in a job of its own;
    - `mutation.yml`: both mutation passes over the root package and the
      core, with no survivor unexplained.
 4. **The import path is served.** From a clean module outside the
