@@ -6,6 +6,21 @@ whether voters of the last release and the new one can share an election;
 a change to what a `Store` holds says whether the new release loads what
 the last one saved.
 
+## v0.1.1 (2026-12-06)
+
+Nothing breaks: the API, the wire and what a Store holds are v0.1.0's.
+
+- **Fixed:** `Cluster.Resign`'s documentation. On a node that runs no
+  elector for the cluster, because it does not vote or its elector is
+  restarting, `Resign` returns `proc.ErrNoProc`, not `ErrNotLeader`. A
+  hand-over tells a follower to campaign at once; the follower may still
+  lose the election.
+- **Tests:** a follower's election timer fires at the jitter's draw after
+  the election timeout, and a follower whose leader's node stops leads
+  within half an election timeout. Each is checked with the jitter fixed,
+  where the tests before caught a break only when random draws fell
+  their way.
+
 ## v0.1.0 (2026-12-06)
 
 The first release of `braid.services/leader`: a fixed set of
