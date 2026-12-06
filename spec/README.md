@@ -45,11 +45,17 @@ past it) and `MAX_SEQ` (checkpoints per term).
 | Instance | N | `MAX_TERM` | `MAX_SEQ` | Abstract | Resign | Checked by |
 |---|---|---|---|---|---|---|
 | `safety` | 3 | 2 | 1 | yes | no | TLC |
-| `handover` | 3 | 2 | 1 | yes | yes | TLC |
+| `handover` | 3 | 2 | 0 | yes | yes | TLC |
 | `elect` | 3 | 3 | 1 | no | yes | replays, simulation |
 | `mbt3` | 3 | 6 | 3 | no | yes | simulation, the core's traces |
 | `mbt5` | 5 | 4 | 2 | no | yes | simulation, the core's traces |
 | `mbt1` | 1 | 4 | 3 | no | yes | simulation, the core's traces |
+
+`handover` checkpoints nothing: with one checkpoint a term, TLC had found
+3.7 million states and was still at depth 23 after 40 minutes on 12
+workers. It checks resignations, TimeoutNow and the votes they ask for,
+with the state each leader was elected with; a hand-over that carries a
+checkpoint is left to the simulations of `elect` and the `mbt` instances.
 
 ## The abstract model
 

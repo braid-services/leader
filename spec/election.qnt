@@ -695,7 +695,7 @@ module safety {
   import election(BUG = "", N = 3, MAX_TERM = 2, MAX_SEQ = 1, ABSTRACT = true, RESIGN = false).*
 }
 module handover {
-  import election(BUG = "", N = 3, MAX_TERM = 2, MAX_SEQ = 1, ABSTRACT = true, RESIGN = true).*
+  import election(BUG = "", N = 3, MAX_TERM = 2, MAX_SEQ = 0, ABSTRACT = true, RESIGN = true).*
 }
 
 // The code as it is, whole: simulated, and replayed (replay.qnt).
