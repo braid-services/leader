@@ -23,7 +23,8 @@ the test named was written then, and fails with the edit. A bug of the
 model's variants is named as `spec/README.md` names it, and put back by
 `scripts/bugs.sh`; FuzzCluster's time to find it, its build included, is a
 run of `scripts/bugs.sh fuzz` on 12 CPUs shared with other work, each bug
-fuzzed from the repository's corpus alone.
+fuzzed from the repository's corpus alone. The fuzzer's runs are random:
+a time is one run's unless a range is given.
 
 - [I01](#i01-at-most-one-leader-per-term): At most one leader per term
 - [I02](#i02-a-voter-votes-once-per-term-across-restarts): A voter votes once per term, across restarts
@@ -59,12 +60,16 @@ No two voters lead the same term.
 - **Model:** ElectionSafety
 - **FuzzCluster:** ElectionSafety, from each core's role and term
 - **Broken on purpose:** `staleVoteCounted`: TestStaleVoteReply;
-  FuzzCluster in 155 s, once a slow link held a message up to eight
-  heartbeats, where four had found nothing in 10 minutes.
+  FuzzCluster in 15 to 131 s over five runs from the input the corpus
+  keeps for it. From the seeds alone it took 155 s here, once a slow link
+  held a message up to eight heartbeats, where four had found nothing in
+  10 minutes; on a runner, 9 and 37 minutes, and once not in 45.
   `preVoteLeader`: TestConformance, TestStaleVoteReply,
   TestStalePreVoteReply; FuzzCluster in 2 s. `transferSkipsVote`:
-  TestConformance; FuzzCluster in 98 s. A denied vote of the candidate's
-  term was counted: nothing failed; TestDeniedVote was written.
+  TestConformance; FuzzCluster in 15 s from the input the corpus keeps for
+  it, and from the seeds alone in 98 s here, up to 30 minutes on a runner.
+  A denied vote of the candidate's term was counted: nothing failed;
+  TestDeniedVote was written.
 
 ## I02 A voter votes once per term, across restarts
 
@@ -98,8 +103,10 @@ the state its singleton starts from, or a later one is.
   the state each singleton starts from, each stamped with the term of the
   singleton that wrote it, so that states order as their versions do
 - **Broken on purpose:** `olderState`: TestConformance; FuzzCluster in
-  290 s. `olderStateVote`: TestConformance, and
-  TestStartWaitsForThePrevious of the root package; FuzzCluster in 25 s. `Newer` compared the sequences of two terms:
+  15 s from the input the corpus keeps for it, and from the seeds alone
+  in 290 s here, up to 18 minutes on a runner. `olderStateVote`:
+  TestConformance, and TestStartWaitsForThePrevious of the root package;
+  FuzzCluster in 25 s. `Newer` compared the sequences of two terms:
   nothing failed; TestVersionOrder was written.
 
 ## I04 A singleton starts only from a state a majority holds

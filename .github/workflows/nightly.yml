@@ -1,8 +1,8 @@
 name: Nightly
 
 # What is too slow for every push: the tests many times over under the race
-# detector, on 1 to 8 CPUs; FuzzCluster for longer than its seed corpus,
-# which CI replays; and FuzzCluster finding each bug of the model's
+# detector, on 1 to 8 CPUs; FuzzCluster for longer than its seeds and its
+# tracked corpus, which CI replays; and FuzzCluster finding each bug of the model's
 # variants, and a shell that sends before its save, put back
 # (scripts/bugs.sh fuzz), each in a job of its own.
 on:

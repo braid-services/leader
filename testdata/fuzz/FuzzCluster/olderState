@@ -1,0 +1,2 @@
+go test fuzz v1
+[]byte("\xea$2\xd3\xf9Z)0.9Cy890+c819\xa76B^\x999009y\"XX729Cz7b0Xa\"(CxB")

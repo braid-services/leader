@@ -25,7 +25,10 @@ Nothing breaks: the API, the wire and what a Store holds are v0.1.0's.
   the election timeout, and a follower whose leader's node stops between
   heartbeats leads within half an election timeout. Each is checked with
   the jitter fixed, where the tests before caught a break only when
-  random draws fell their way.
+  random draws fell their way. FuzzCluster's corpus keeps an input that
+  found each of the three bugs the fuzzer was slowest to find, so that
+  the nightly finds each within minutes; from the seeds alone it took up
+  to 18 and 30 minutes, and once missed `staleVoteCounted` in 45.
 
 ## v0.1.0 (2026-12-06)
 

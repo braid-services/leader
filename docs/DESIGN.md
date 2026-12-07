@@ -12,6 +12,7 @@
 | `scripts/bugs.sh` | each bug of the model's variants put into the core in turn: the core's tests must catch it, or, with `fuzz`, FuzzCluster must |
 | `scripts/invariants.sh` | checks `docs/INVARIANTS.md` against the tests and properties marked as its guards |
 | `scripts/mutate.sh` | go-mutesting's pass of mutation testing, over the root package or the core; `testdata/mutation/equivalent.txt` lists the mutants judged equivalent |
+| `testdata/fuzz/FuzzCluster` | FuzzCluster's corpus: an input the fuzzer found for each bug it was slowest to find from the seeds alone, named for it |
 
 ## The core decides, the shell carries out
 
@@ -194,7 +195,16 @@ holds each message of a relay for a time of its own, up to two election
 timeouts and more (`Spec.delay`), so that messages overtake each other and
 a vote may arrive in a later term. Each timer and each link draws from a
 random stream of its own, seeded from the input, so that its draws do not
-depend on how the others' interleave. CI runs the seeds. Every night the fuzzer runs for 45
+depend on how the others' interleave. CI runs the seeds and the corpus,
+which keeps an input for each of the three bugs the fuzzer took longest
+to find from the seeds alone, on a runner: `olderState` up to 18
+minutes, `transferSkipsVote` up to 30, and `staleVoteCounted` once not in
+45. Goroutines that wake at the same instant run in any
+order, so an input does not replay one run: the one kept for
+`staleVoteCounted` breaks the property in one run of ten, and the fuzzer
+finds the bug from it within minutes. An input reaches its bug only by
+the operations FuzzCluster has now: when they change, each is found anew
+with its bug put back. Every night the fuzzer runs for 45
 minutes, and must find each bug of the model's variants put back into the
 core, and a shell that sends before its save is done, each within 45
 minutes on a runner's four CPUs (`scripts/bugs.sh fuzz`).
