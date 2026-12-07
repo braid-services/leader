@@ -247,22 +247,37 @@ with each failure in a row, while the others elect one of themselves.
 
 A follower whose relay sees its leader's elector exit, not its link break,
 campaigns within half an election timeout instead of waiting out its own,
-unless a heartbeat the leader sent before it exited arrives after the news
-and restarts the timer: then it waits out its own, as when a link breaks.
+though a heartbeat the leader sent before it exited arrives after the
+news, or the exit is seen again; not if it follows another leader, or
+another term, by then. A heartbeat that arrives only once it campaigns
+has it follow that leader again, and its relay watch it again: it waits
+out its own timer if the leader's node is gone, and fails over again if
+only the elector exited.
 
 - **Enforced by:** `relay` (its monitor, `PeerDown`, `Watch`), `handle`
-  (`PeerDown`)
+  (`PeerDown`), `failover`, `fire`
 - **Guards:** TestFailoverOnStop, TestFailoverOnlyForTheLeader,
-  TestRelayWatchesAgain, TestFailoverWithinHalfAnElectionTimeout
-- **Broken on purpose:** a `PeerDown` left the timer as it was:
-  TestFailoverOnStop. A `PeerDown` of a broken link, or of another voter
-  than the leader, moved it: nothing failed; TestFailoverOnlyForTheLeader
-  was written. The relay did not monitor the peer again when told to:
-  nothing failed; TestRelayWatchesAgain was written. The draw was of two
-  election timeouts, not half of one: TestFailoverOnStop locally, by its
-  random draws, but on a CI runner not once;
+  TestRelayWatchesAgain, TestFailoverWithinHalfAnElectionTimeout,
+  TestFailover
+- **Broken on purpose:** a `PeerDown` set no failover: TestFailoverOnStop,
+  TestFailoverWithinHalfAnElectionTimeout, TestFailover. A `PeerDown` of a
+  broken link, or of another voter than the leader, moved the timer:
+  nothing failed; TestFailoverOnlyForTheLeader was written. The relay did
+  not monitor the peer again when told to: nothing failed;
+  TestRelayWatchesAgain was written. The draw was of two election
+  timeouts, not half of one: TestFailoverOnStop locally, by its random
+  draws, but on a CI runner not once;
   TestFailoverWithinHalfAnElectionTimeout was written, with each voter's
-  jitter fixed.
+  jitter fixed. In v0.1.1 the `PeerDown` moved the election timer, which a
+  heartbeat the leader sent before its node stopped, arriving after, set
+  back: TestFailoverWithinHalfAnElectionTimeout, stopping on a heartbeat,
+  in 22 of 400 runs; the failover was made a deadline of its own, and
+  TestFailover was written, which delivers such a heartbeat. The failover
+  fired the timer of a follower of another leader, or of none:
+  TestFailover. It was drawn again at each `PeerDown`: TestFailover. It
+  was kept once it fired: hung. The elector did not wake for it:
+  TestFailoverOnStop, TestFailoverWithinHalfAnElectionTimeout,
+  TestFailover.
 
 ## I13 No peer and no caller holds up the elector
 

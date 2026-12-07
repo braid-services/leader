@@ -6,6 +6,21 @@ whether voters of the last release and the new one can share an election;
 a change to what a `Store` holds says whether the new release loads what
 the last one saved.
 
+## v0.1.2 (2026-12-07)
+
+Nothing breaks: the API, the wire and what a Store holds are v0.1.1's.
+
+- **Fixed:** the followers of a leader whose node stops campaign within
+  half an election timeout, also when a heartbeat it sent before it
+  stopped reaches them after the news. In v0.1.1 such a heartbeat
+  restarted their timers, and they elected after a full election timeout,
+  as when a link breaks. A follower's failover is now a deadline that
+  heartbeats do not move, and it fires only if the follower still follows
+  that leader in that term. A heartbeat that arrives only after the
+  follower began to campaign still has it follow that leader again, and,
+  where the leader's node is gone, wait out its timer; the window is the
+  time the heartbeat waited in the leader's relay.
+
 ## v0.1.1 (2026-12-07)
 
 Nothing breaks: the API, the wire and what a Store holds are v0.1.0's.

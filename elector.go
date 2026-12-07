@@ -27,12 +27,27 @@ type elector[S proto.Message] struct {
 	relays  map[string]proc.PID // one per other voter
 	down    map[string]bool     // peers whose elector a relay saw go, until heard from again
 	timers  [core.BackoffTimer + 1]time.Time
+	exit    failover                  // set by the leader's exit, until it fires
 	single  *singleton                // the singleton started last, until it is gone
 	pending *core.Start               // a Start that waits for single to be gone
 	queue   []core.Input              // inputs the effects gave rise to
 	checks  []waiter                  // calls of Checkpoint, until committed
 	quits   []proc.Msg[proto.Message] // calls of Resign, until handed over
 }
+
+// failover fires the election timer at at if the elector still follows of.
+type failover struct {
+	of following
+	at time.Time
+}
+
+// following is the leader a voter follows, or is, and the term.
+type following struct {
+	leader string
+	term   uint64
+}
+
+func followingOf(st core.Status) following { return following{st.Leader, st.Term} }
 
 // singleton is the singleton the elector started, or is starting: one at a
 // time, so that one term's never runs beside the last's on this node.
@@ -76,7 +91,7 @@ func (e *elector[S]) run() error {
 	}
 	e.arm(core.ElectionTimer, time.Now())
 	for {
-		m, err := e.p.ReceiveTimeout(time.Until(next(e.timers[:])))
+		m, err := e.p.ReceiveTimeout(time.Until(e.wake()))
 		switch {
 		case errors.Is(err, context.DeadlineExceeded):
 			err = nil
@@ -216,11 +231,20 @@ func next(timers []time.Time) time.Time {
 	return at
 }
 
+// wake is when the first of the timers and the failover fires.
+func (e *elector[S]) wake() time.Time { return next([]time.Time{next(e.timers[:]), e.exit.at}) }
+
 // due reports whether a timer set to fire at at fires by now.
 func due(at, now time.Time) bool { return !at.IsZero() && !at.After(now) }
 
-// fire steps the core on every timer due by now.
+// fire steps the core on every timer due by now, the failover first.
 func (e *elector[S]) fire(now time.Time) error {
+	if f := e.exit; due(f.at, now) {
+		e.exit = failover{}
+		if followingOf(e.core.Status()) == f.of {
+			e.timers[core.ElectionTimer] = now
+		}
+	}
 	for t := core.ElectionTimer; t <= core.BackoffTimer; t++ {
 		if !due(e.timers[t], now) {
 			continue
@@ -305,8 +329,8 @@ func (e *elector[S]) handle(m proc.Msg[proto.Message]) error {
 		if b.GetReason() == proc.ReasonNoConnection || st.Leader != b.GetNode() { // a leader's leader is itself
 			return nil
 		}
-		if t := time.Now().Add(e.spec.jitter(e.spec.ElectionTimeout / 2)); t.Before(e.timers[core.ElectionTimer]) {
-			e.timers[core.ElectionTimer] = t
+		if f := followingOf(st); e.exit.of != f { // one pending is kept: seen again, the exit is no news
+			e.exit = failover{f, time.Now().Add(e.spec.jitter(e.spec.ElectionTimeout / 2))}
 		}
 	}
 	return nil

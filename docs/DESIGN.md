@@ -86,9 +86,18 @@ that waits for a dial to a node that does not answer holds that relay, for
 proc's `DialTimeout`, and never the elector and its heartbeats. A relay's
 monitor that fires for an elector that exited (its node stopped, or it
 crashed) has a follower of it campaign within half an election timeout, at
-a random time, unless its timer fires sooner, or a heartbeat that elector
-sent before it exited arrives after the monitor fires and restarts the
-timer; one that fires for a link that broke changes nothing. A
+a random time, unless its timer fires sooner; one that fires for a link
+that broke changes nothing. That deadline is the elector's own, beside
+the core's timers: a heartbeat the leader sent before it exited, which
+leaves through its relay and so may arrive after the monitor fires,
+restarts the election timer but does not move the deadline, nor does
+the exit seen again, and the deadline fires the timer only if the
+follower still follows that leader in that term. A heartbeat that
+arrives only after the deadline fired has the follower follow that
+leader again, and its relay watch it again: if the leader's node is gone,
+the follower waits out its timer, a window of the time a heartbeat waits
+in the leader's relay against a draw of up to half an election timeout;
+if only its elector exited, the exit is news again. A
 follower grants a pre-vote only once its own election timer has fired, or
 it restarted, so the followers that saw the leader go elect one of
 themselves once a majority's timers have fired. The first message from the peer has the

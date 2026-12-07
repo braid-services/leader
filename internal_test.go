@@ -208,8 +208,7 @@ func (idle) HandleCall(*proc.Process[*emptypb.Empty], proc.Msg[*emptypb.Empty]) 
 // A follower whose leader's node stops campaigns within half an election
 // timeout, at the jitter's draw: with each voter's jitter fixed, one of
 // them leads within half an election timeout of the stop. The stop falls
-// between heartbeats, as one sent as the elector exits may arrive after
-// the news and restart the timer.
+// on a heartbeat, which may reach a follower after the news.
 // Guards I12.
 func TestFailoverWithinHalfAnElectionTimeout(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
@@ -245,7 +244,7 @@ func TestFailoverWithinHalfAnElectionTimeout(t *testing.T) {
 			t.Fatalf("%v", first)
 		}
 		hb := defaultHeartbeatInterval // a beats from its election on
-		time.Sleep(time.Until(elected.Add((time.Since(elected)/hb+1)*hb + hb/2)))
+		time.Sleep(time.Until(elected.Add((time.Since(elected)/hb + 1) * hb)))
 		stop := time.Now()
 		c.Stop("a")
 		time.Sleep(time.Second)
@@ -255,4 +254,100 @@ func TestFailoverWithinHalfAnElectionTimeout(t *testing.T) {
 			t.Fatalf("%v, the last %v after the stop", led, d)
 		}
 	})
+}
+
+// A follower whose leader's elector exits wakes at the failover's draw and
+// campaigns, though a heartbeat the leader sent before arrives after the
+// news, and the exit is seen again; not if it follows another leader by
+// then. The failover fires once.
+// Guards I12.
+func TestFailover(t *testing.T) {
+	late := proc.Msg[proto.Message]{From: proc.PID{Node: "a"}, Body: heartbeat(1)}
+	for _, c := range []struct {
+		name  string
+		after []proc.Msg[proto.Message] // from "a" or "c", or the relay's if none
+		want  core.Role
+	}{
+		{"past a late heartbeat", []proc.Msg[proto.Message]{late}, core.PreCandidate},
+		{"the exit seen again", []proc.Msg[proto.Message]{late, {Body: &leaderv1.PeerDown{Node: "a", Reason: proc.ReasonNoProc}}}, core.PreCandidate},
+		{"not for another leader", []proc.Msg[proto.Message]{{From: proc.PID{Node: "c"}, Body: heartbeat(2)}}, core.Follower},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				type result struct {
+					woke time.Duration // after the news
+					role core.Role
+					left failover
+					err  error
+				}
+				done := make(chan result, 1)
+				_, err := proctest.New(t, "b").Node("b").Spawn(func(p *proc.Process[proto.Message]) error {
+					var r result
+					r.woke, r.role, r.left, r.err = failoverAfter(p, c.after...)
+					done <- r
+					return nil
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				r := <-done
+				if r.err != nil {
+					t.Fatal(r.err)
+				}
+				if r.woke != defaultElectionTimeout/4 || r.role != c.want || r.left != (failover{}) {
+					t.Errorf("woke %v after the news, %v, failover %+v left", r.woke, r.role, r.left)
+				}
+			})
+		})
+	}
+}
+
+func heartbeat(term uint64) *leaderv1.Peer {
+	return wireMessage(core.Message{Kind: core.Heartbeat, Term: term})
+}
+
+// failoverAfter runs, on p, the elector of b among a, b and c, drawing
+// half of every random wait: it follows a in term 1, hears a's elector
+// exit, takes after an eighth of an election timeout later, and fires its
+// first timer. It reports how long after the news it woke, its role then,
+// and the failover left.
+func failoverAfter(p *proc.Process[proto.Message], after ...proc.Msg[proto.Message]) (time.Duration, core.Role, failover, error) {
+	spec, err := Spec[*emptypb.Empty]{
+		Cluster: Cluster{Name: "failover", Voters: []string{"a", "b", "c"}},
+		Store:   Memory(),
+		Singleton: func(*Lease[*emptypb.Empty], *emptypb.Empty) (actor.ChildSpec, error) {
+			return actor.ChildSpec{}, errors.New("none")
+		},
+		jitter: func(n time.Duration) time.Duration { return n / 2 },
+	}.withDefaults()
+	if err != nil {
+		return 0, 0, failover{}, err
+	}
+	e := newElector(spec, p)
+	if e.core, err = core.New("b", spec.Cluster.Voters, core.Saved{Term: 1}); err != nil {
+		return 0, 0, failover{}, err
+	}
+	e.relays = map[string]proc.PID{"a": p.PID(), "c": p.PID()} // what goes to them stays in p's mailbox
+	if err := e.handle(proc.Msg[proto.Message]{From: proc.PID{Node: "a"}, Body: heartbeat(1)}); err != nil {
+		return 0, 0, failover{}, err
+	}
+	news := time.Now()
+	if err := e.handle(proc.Msg[proto.Message]{From: p.PID(), Body: &leaderv1.PeerDown{Node: "a", Reason: proc.ReasonShutdown}}); err != nil {
+		return 0, 0, failover{}, err
+	}
+	time.Sleep(spec.ElectionTimeout / 8)
+	for _, m := range after {
+		if m.From.IsZero() {
+			m.From = p.PID()
+		}
+		if err := e.handle(m); err != nil {
+			return 0, 0, failover{}, err
+		}
+	}
+	wake := e.wake()
+	time.Sleep(time.Until(wake))
+	if err := e.fire(time.Now()); err != nil {
+		return 0, 0, failover{}, err
+	}
+	return wake.Sub(news), e.core.Status().Role, e.exit, nil
 }
