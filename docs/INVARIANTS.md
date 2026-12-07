@@ -60,14 +60,17 @@ No two voters lead the same term.
 - **Model:** ElectionSafety
 - **FuzzCluster:** ElectionSafety, from each core's role and term
 - **Broken on purpose:** `staleVoteCounted`: TestStaleVoteReply;
-  FuzzCluster in 15 to 131 s over five runs from the input the corpus
-  keeps for it. From the seeds alone it took 155 s here, once a slow link
-  held a message up to eight heartbeats, where four had found nothing in
-  10 minutes; on a runner, 9 and 37 minutes, and once not in 45.
+  FuzzCluster in 2 s, replaying the second input the corpus keeps for it,
+  which breaks the property on each run; from the first alone, in 15 to
+  131 s over five runs. From the seeds alone it took 155 s here, once a
+  slow link held a message up to eight heartbeats, where four had found
+  nothing in 10 minutes; on a runner, 9 and 37 minutes, and once not in
+  45.
   `preVoteLeader`: TestConformance, TestStaleVoteReply,
   TestStalePreVoteReply; FuzzCluster in 2 s. `transferSkipsVote`:
-  TestConformance; FuzzCluster in 15 s from the input the corpus keeps for
-  it, and from the seeds alone in 98 s here, up to 30 minutes on a runner.
+  TestConformance; FuzzCluster in 1 s, replaying the input the corpus
+  keeps for it, and from the seeds alone in 98 s here, up to 30 minutes on
+  a runner.
   A denied vote of the candidate's term was counted: nothing failed;
   TestDeniedVote was written.
 
@@ -103,8 +106,8 @@ the state its singleton starts from, or a later one is.
   the state each singleton starts from, each stamped with the term of the
   singleton that wrote it, so that states order as their versions do
 - **Broken on purpose:** `olderState`: TestConformance; FuzzCluster in
-  15 s from the input the corpus keeps for it, and from the seeds alone
-  in 290 s here, up to 18 minutes on a runner. `olderStateVote`:
+  1 s, replaying the input the corpus keeps for it, and from the seeds
+  alone in 290 s here, up to 18 minutes on a runner. `olderStateVote`:
   TestConformance, and TestStartWaitsForThePrevious of the root package;
   FuzzCluster in 25 s. `Newer` compared the sequences of two terms:
   nothing failed; TestVersionOrder was written.

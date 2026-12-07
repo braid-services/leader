@@ -6,10 +6,11 @@
 #   scripts/bugs.sh             each bug into the core: the core's tests fail
 #   scripts/bugs.sh fuzz [time] each bug into the core, and a shell that sends
 #                               before its save is done: FuzzCluster breaks
-#                               the property the bug must break within time
-#                               (default 10m), in a copy of the tree whose
-#                               corpus passes, each bug from the tracked
-#                               corpus alone
+#                               the property the bug must break in one of 20
+#                               replays of the corpus, or else by fuzzing
+#                               within time (default 10m), in a copy of the
+#                               tree whose corpus passes 20 replays, each
+#                               bug from the tracked corpus alone
 #   scripts/bugs.sh list        the names of the bugs fuzz puts back
 #
 # BUGS, a comma-separated list of names, puts only those back.
@@ -46,7 +47,7 @@ if [ "$mode" = fuzz ]; then
   rsync -a --exclude .git --exclude .claude --exclude 'go.work*' --exclude testdata/fuzz "$root/" "$tree/"
   export GOWORK=off GOCACHE=$tmp/gocache
   corpus
-  if ! (cd "$tree" && go test -count=1 -run '^FuzzCluster$' .) >"$tmp/clean.txt" 2>&1; then
+  if ! (cd "$tree" && go test -count=20 -run '^FuzzCluster$' .) >"$tmp/clean.txt" 2>&1; then
     echo "FAIL the corpus fails with no bug put back"
     tail -20 "$tmp/clean.txt"
     exit 1
@@ -74,7 +75,9 @@ bug() {
   local start=$SECONDS
   if [ "$mode" = fuzz ]; then
     corpus # nothing the last bug's fuzzing found
-    (cd "$tree" && go test -run '^$' -fuzz '^FuzzCluster$' -fuzztime "$fuzztime" -overlay "$tmp/overlay.json" .) >"$tmp/$name.txt" 2>&1
+    # The corpus 20 times, then the fuzzer.
+    (cd "$tree" && go test -count=20 -failfast -run '^FuzzCluster$' -overlay "$tmp/overlay.json" .) >"$tmp/$name.txt" 2>&1 &&
+      (cd "$tree" && go test -run '^$' -fuzz '^FuzzCluster$' -fuzztime "$fuzztime" -overlay "$tmp/overlay.json" .) >>"$tmp/$name.txt" 2>&1
   else
     (cd "$tree" && go test -race -count=1 -overlay "$tmp/overlay.json" ./internal/core) >"$tmp/$name.txt" 2>&1
   fi
