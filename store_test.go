@@ -2,10 +2,10 @@ package leader_test
 
 import (
 	"bytes"
-	"context"
 	"errors"
 	"os"
 	"path/filepath"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -14,8 +14,11 @@ import (
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/wrapperspb"
 
+	"braid.services/actor"
 	"braid.services/leader"
 	leaderv1 "braid.services/leader/proto/braid/leader/v1"
+	"braid.services/proc"
+	"braid.services/proc/proctest"
 )
 
 // File keeps what was saved last, and leaves no temporary behind.
@@ -207,19 +210,36 @@ func TestVoteSavedFirst(t *testing.T) {
 	})
 }
 
+// exitReasons records each process's exit reason.
+type exitReasons struct {
+	proc.NopHooks
+	mu      *sync.Mutex
+	reasons map[proc.PID]string
+}
+
+func (h exitReasons) OnExit(i proc.Info, reason string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.reasons[i.PID] = reason
+}
+
 // A Store that cannot be loaded keeps the elector from starting: its
 // supervisor gives up.
 func TestLoadFails(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		w := newWorld(t, "a")
+		exits := exitReasons{mu: &sync.Mutex{}, reasons: map[proc.PID]string{}}
+		w := newWorldWith(t, []proctest.Option{proctest.WithConfig(func(_ string, cfg *proc.Config) { cfg.Hooks = exits })}, "a")
 		if err := w.stores["a"].Save([]byte{0xff}); err != nil {
 			t.Fatal(err)
 		}
 		sup := w.start("a")
-		ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
-		defer cancel()
-		if _, err := w.c.Node("a").Wait(ctx, sup); err != nil {
-			t.Fatal(err)
+		time.Sleep(time.Minute)
+		synctest.Wait()
+		exits.mu.Lock()
+		reason, ok := exits.reasons[sup]
+		exits.mu.Unlock()
+		if !ok || reason != actor.ReasonMaxRestarts {
+			t.Fatalf("the supervisor's exit: %q, %v; want %q", reason, ok, actor.ReasonMaxRestarts)
 		}
 		if _, ok := w.c.Node("a").Whereis(leader.ElectorName("count")); ok {
 			t.Fatal("an elector runs")

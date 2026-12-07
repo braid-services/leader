@@ -216,10 +216,10 @@ input reaches its bug only by FuzzCluster's operations and the shell's
 timing as they are: after v0.1.2's failover the nightly took 26 minutes
 to find `staleVoteCounted` from the first input alone. When they change,
 the inputs are found anew with their bugs put back. Every night the
-fuzzer runs for 45 minutes, and must find each bug of the model's
-variants put back into the core, and a shell that sends before its save
-is done, each within 45 minutes on a runner's four CPUs
-(`scripts/bugs.sh fuzz`).
+fuzzer runs for 45 minutes, and each bug of the model's variants put
+back into the core, and a shell that sends before its save is done, must
+be found, by the corpus replayed or else by 45 minutes of fuzzing on a
+runner's four CPUs (`scripts/bugs.sh fuzz`).
 
 `docs/INVARIANTS.md` maps each promise to the code that keeps it, to the
 tests that fail when it is broken on purpose, and to the model's

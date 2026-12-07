@@ -72,22 +72,25 @@ bug() {
     return
   fi
   printf '{"Replace": {"%s": "%s"}}' "$file" "$tmp/$name.go" >"$tmp/overlay.json"
+  # FuzzCluster fails with the properties it saw broken, as a quoted list
+  # of "Name: how"; any other failure is not a catch.
+  local caught='--- FAIL'
+  [ "$mode" != fuzz ] || caught="\"($property): "
   local start=$SECONDS
   if [ "$mode" = fuzz ]; then
     corpus # nothing the last bug's fuzzing found
-    # The corpus 20 times, then the fuzzer.
-    (cd "$tree" && go test -count=20 -failfast -run '^FuzzCluster$' -overlay "$tmp/overlay.json" .) >"$tmp/$name.txt" 2>&1 &&
+    # The corpus 20 times, then the fuzzer, unless the corpus broke the
+    # property, or failed otherwise than by breaking another.
+    (cd "$tree" && go test -count=20 -failfast -run '^FuzzCluster$' -overlay "$tmp/overlay.json" .) >"$tmp/$name.txt" 2>&1
+    if ! grep -qE -- "$caught" "$tmp/$name.txt" && { ! grep -q -- '--- FAIL\|build failed\|setup failed' "$tmp/$name.txt" || grep -qE '\["[A-Za-z]+: ' "$tmp/$name.txt"; }; then
       (cd "$tree" && go test -run '^$' -fuzz '^FuzzCluster$' -fuzztime "$fuzztime" -overlay "$tmp/overlay.json" .) >>"$tmp/$name.txt" 2>&1
+    fi
   else
     (cd "$tree" && go test -race -count=1 -overlay "$tmp/overlay.json" ./internal/core) >"$tmp/$name.txt" 2>&1
   fi
-  # FuzzCluster's failure names the property broken; any other is not a
-  # catch.
-  local caught='--- FAIL'
-  [ "$mode" != fuzz ] || caught="\\[\"($property)[: ]"
   if grep -qE -- "$caught" "$tmp/$name.txt"; then
     echo "ok   $name ($((SECONDS - start)) s)"
-    [ "$mode" != fuzz ] || grep -m1 -oE '\["[A-Za-z]+[: ][^"]*"' "$tmp/$name.txt" | sed 's/^\["/       /'
+    [ "$mode" != fuzz ] || grep -m1 -oE "\"($property): ([^\"\\\\]|\\\\.)*\"" "$tmp/$name.txt" | sed -E 's/^"/       /; s/"$//'
   elif grep -q 'build failed\|setup failed' "$tmp/$name.txt"; then
     fail "$name: does not build"
     cat "$tmp/$name.txt"
