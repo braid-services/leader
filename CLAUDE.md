@@ -2,10 +2,10 @@
 
 Guidance for Claude Code (claude.ai/code) working in this repository.
 
-`braid.services/leader`, package `leader`, elects a leader among a fixed
-set of braid.services/proc nodes, runs a singleton on it, and carries the
-singleton's state to the next leader by checkpoints: Raft's election
-without the log.
+`braid.services/leader`, package `leader`, elects a leader among a set
+of braid.services/proc nodes that changes one node at a time, runs a
+singleton on it, and carries the singleton's state to the next leader by
+checkpoints: Raft's election without the log.
 
 It was written anew from floatdrop/grpcproc v0.17.0's leader package;
 grpcproc is frozen: nothing is fixed there. `docs/DESIGN.md` has the

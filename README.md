@@ -6,9 +6,10 @@
 [![Coverage: 100%](https://img.shields.io/badge/coverage-100%25-brightgreen)](https://github.com/braid-services/leader/actions/workflows/ci.yml)
 
 Leader election for [braid.services/proc](https://github.com/braid-services/proc):
-a fixed set of nodes elects a leader, a singleton runs on it, and the
+a set of nodes elects a leader, a singleton runs on it, and the
 singleton's state goes to the next leader by checkpoints. It is Raft's
-election without the log. Any node can call the singleton, voter or not,
+election without the log, and the voter set changes while it runs, one
+node at a time. Any node can call the singleton, voter or not,
 and the call goes to wherever the singleton runs.
 
 ```sh
@@ -114,7 +115,11 @@ returned, or a later one.
 - `Cluster.Resign` hands over before a leader's node stops: the singleton
   exits, and a follower that holds its last state is told to campaign at
   once, to start from that state.
-- A `Store` keeps each voter's term, vote and state across restarts:
+- `Cluster.AddVoter` and `Cluster.RemoveVoter` change the voter set, one
+  node at a time, and return once a majority of the new set holds the
+  change.
+- A `Store` keeps each voter's term, vote, state and voter set across
+  restarts:
   `File` for production, `Memory` for tests and for voters that run in one
   process.
 
@@ -124,6 +129,8 @@ returned, or a later one.
 - A voter votes once per term, across restarts, from what its `Store` holds.
 - A checkpoint that returned is in the state of every later leader.
 - A singleton starts only once a majority holds the state it starts from.
+- The voter set changes one node at a time, each change held by a
+  majority before the next, so the promises above hold across changes.
 
 These hold whatever the network does (messages lost, repeated, delayed or
 reordered, partitions, crashes and restarts) as long as each voter's
@@ -135,11 +142,17 @@ singleton to exit. If two singletons must never write to a resource at
 once, have the resource refuse a write whose `Term` is older than the last
 it saw.
 
-The voters are fixed: to change `Voters`, stop every voter first. In
-Kubernetes, run the voters as a StatefulSet, whose pods keep their names
-and volumes, with a `File` on each volume. The rest of the application can
-scale freely in a Deployment and reach the singleton with `Call`. Changing
-the voter set while the cluster runs comes in a later release.
+The voter set is part of the state the leader replicates, and each
+node's `Store` keeps it. `Cluster.Voters` is the set a node starts from
+while its `Store` holds none: the first voters, the same on every node for
+as long as the cluster runs, also on nodes added later. To add a node,
+start it with the same `Cluster` and call `AddVoter`; to retire one, call `RemoveVoter`, then stop
+it. A voter whose `Store` is lost must not come back under its name, as it
+could vote twice in a term: add a node under a new name, and remove the
+old one. In Kubernetes, run the voters as a StatefulSet, whose pods keep
+their names and volumes, with a `File` on each volume. The rest of the
+application can scale freely in a Deployment and reach the singleton with
+`Call`.
 
 ## How it is checked
 
@@ -156,9 +169,9 @@ runs every week.
 
 - [pkg.go.dev/braid.services/leader](https://pkg.go.dev/braid.services/leader):
   the API, each identifier with its contract, and a runnable example.
-- [docs/DESIGN.md](docs/DESIGN.md): why the election is a pure core, why
-  the voters are fixed, how the shell carries out the core's decisions, and
-  what the model leaves out.
+- [docs/DESIGN.md](docs/DESIGN.md): why the election is a pure core, how
+  the voter set changes, how the shell carries out the core's decisions,
+  and what the model leaves out.
 - [docs/INVARIANTS.md](docs/INVARIANTS.md): every promise, where the code
   keeps it, and the tests that fail when it breaks.
 - [spec/](spec/): the model, its properties, and why TLC's abstract form

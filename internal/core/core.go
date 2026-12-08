@@ -14,6 +14,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 )
 
@@ -101,19 +102,23 @@ func (k Kind) String() string {
 type Message struct {
 	Kind     Kind
 	Term     uint64
-	Granted  bool    // a reply's
-	Transfer bool    // a vote request after a TimeoutNow, which no lease holds back
-	HasState bool    // a heartbeat carrying the state
-	Version  Version // a request's and a heartbeat's state, an ack's holding
-	Value    []byte  // a heartbeat's state
+	Granted  bool     // a reply's
+	Transfer bool     // a vote request after a TimeoutNow, which no lease holds back
+	HasState bool     // a heartbeat carrying the state
+	Version  Version  // a request's and a heartbeat's state, an ack's holding
+	Value    []byte   // a heartbeat's state
+	Voters   []string // a heartbeat's state's voter set, sorted
 }
 
-// Saved is what a voter's Store holds.
+// Saved is what a voter's Store holds. Voters is the voter set of the
+// state, sorted; nil in a Store that never held one, which New takes as
+// its first voters.
 type Saved struct {
 	Term    uint64
 	Vote    string
 	Version Version
 	Value   []byte
+	Voters  []string
 }
 
 // Envelope is a message and the voter it goes to.
@@ -140,7 +145,8 @@ const (
 	BackoffTimer
 )
 
-// Input is what a step takes: Receive, Fire, Checkpoint, Exited or Resign.
+// Input is what a step takes: Receive, Fire, Checkpoint, Exited, Resign or
+// Change.
 type Input interface{ input() }
 
 // Receive is a message from another voter.
@@ -164,11 +170,17 @@ type Exited struct{ Term uint64 }
 // Resign asks the leader to hand over.
 type Resign struct{}
 
+// Change asks the leader to make Voters the voter set: the set with one
+// voter added, or with one other than the leader removed. Step copies
+// Voters.
+type Change struct{ Voters []string }
+
 func (Receive) input()    {}
 func (Fire) input()       {}
 func (Checkpoint) input() {}
 func (Exited) input()     {}
 func (Resign) input()     {}
+func (Change) input()     {}
 
 // Start says to start the singleton of Term from Value.
 type Start struct {
@@ -196,10 +208,21 @@ type Effects struct {
 	Commit Version
 	// Checkpointed is the version a Checkpoint input was given.
 	Checkpointed Version
-	// NotLeader says a Checkpoint or Resign input was refused: this voter
-	// does not lead, or not in the checkpoint's term, or, for a
-	// Checkpoint, its singleton neither runs nor is stopping.
+	// NotLeader says a Checkpoint, Resign or Change input was refused:
+	// this voter does not lead, or not in the checkpoint's term, or, for a
+	// Checkpoint, its singleton neither runs nor is stopping, or, for a
+	// Change, it is handing over.
 	NotLeader bool
+	// Changed is the version a Change input gave the voter set: committed
+	// once Commit reaches it.
+	Changed Version
+	// Unsettled says a Change input was refused for now: no majority holds
+	// a state of the leader's term yet, or its last change.
+	Unsettled bool
+	// Invalid says a Change input was refused: its set is not one voter
+	// apart from the voter set, leaves the leader out, or names a voter
+	// twice or an empty one.
+	Invalid bool
 	// ResetElection restarts the election timer.
 	ResetElection bool
 	// HandOver starts the hand-over timer.
@@ -214,10 +237,11 @@ type set map[string]struct{}
 
 func (s set) add(v string) { s[v] = struct{}{} }
 
-// Elector is one voter's elector. Its zero value is not usable: see New.
+// Elector is one node's elector, a voter or not. Its zero value is not
+// usable: see New.
 type Elector struct {
 	self   string
-	voters []string // sorted, self among them
+	voters []string // the voter set of the state it holds, sorted
 
 	term      uint64
 	vote      string // "" for none
@@ -234,6 +258,7 @@ type Elector struct {
 	commit    Version            // a leader's: the newest version of its term a majority holds
 	singleton Singleton
 	resigning bool
+	changed   Version // a leader's: the version of its last change to the voter set in its term
 	saved     Saved
 	fails     int // singletons that failed in a row: none ended otherwise since
 
@@ -247,25 +272,43 @@ type Status struct {
 	Leader    string // the leader of Term it follows or is, or ""
 	Vote      string // whom it voted for in Term, or ""
 	Version   Version
+	Commit    Version // a leader's: the newest version of its term a majority holds
 	Singleton Singleton
 }
 
 // Status reports what e believes.
 func (e *Elector) Status() Status {
-	return Status{Role: e.role, Term: e.term, Leader: e.leader, Vote: e.vote, Version: e.version, Singleton: e.singleton}
+	return Status{Role: e.role, Term: e.term, Leader: e.leader, Vote: e.vote, Version: e.version, Commit: e.commit, Singleton: e.singleton}
 }
 
-// ErrVoters is New's error for a set of voters it cannot use.
-var ErrVoters = errors.New("leader: voters must name this node once each, and nothing empty")
+// Voters is the voter set of the state e holds, sorted.
+func (e *Elector) Voters() []string { return slices.Clone(e.voters) }
 
-// New returns the elector of voter self among voters, from what its Store
-// holds: a follower.
-func New(self string, voters []string, saved Saved) (*Elector, error) {
-	vs := slices.Sorted(slices.Values(voters))
-	if slices.Contains(vs, "") || len(slices.Compact(slices.Clone(vs))) != len(vs) || !slices.Contains(vs, self) {
-		return nil, fmt.Errorf("%w: %q", ErrVoters, voters)
+// ErrVoters is New's error for a set of voters it cannot use.
+var ErrVoters = errors.New("leader: voters must name each voter once, and nothing empty")
+
+// sortedSet is names sorted, and whether they name some, each once, and
+// nothing empty.
+func sortedSet(names []string) ([]string, bool) {
+	vs := slices.Sorted(slices.Values(names))
+	return vs, len(vs) > 0 && !slices.Contains(vs, "") && len(slices.Compact(slices.Clone(vs))) == len(vs)
+}
+
+// New returns the elector of node self, from what its Store holds: a
+// follower. Its voter set is the Store's, or first if the Store holds none;
+// a node outside its voter set neither campaigns nor counts in a majority,
+// until it holds a state whose voter set has it.
+func New(self string, first []string, saved Saved) (*Elector, error) {
+	vs, ok := sortedSet(first)
+	if !ok || self == "" {
+		return nil, fmt.Errorf("%w: %q", ErrVoters, first)
 	}
-	saved.Value = bytes.Clone(saved.Value)
+	if saved.Voters != nil {
+		if vs, ok = sortedSet(saved.Voters); !ok {
+			return nil, fmt.Errorf("%w: the Store's %q", ErrVoters, saved.Voters)
+		}
+	}
+	saved.Value, saved.Voters = bytes.Clone(saved.Value), vs
 	e := &Elector{self: self, voters: vs, saved: saved}
 	e.term, e.vote, e.version, e.value = saved.Term, saved.Vote, saved.Version, saved.Value
 	e.reset()
@@ -277,7 +320,7 @@ func (e *Elector) reset() {
 	e.role, e.leader, e.heard = Follower, "", false
 	e.preVotes, e.votes, e.acked = set{}, set{}, set{}
 	e.holds = make(map[string]Version, len(e.voters))
-	e.commit, e.singleton, e.resigning = Version{}, NotStarted, false
+	e.commit, e.singleton, e.resigning, e.changed = Version{}, NotStarted, false, Version{}
 }
 
 // Step takes e to its next state on in, and says what to do.
@@ -294,6 +337,8 @@ func (e *Elector) Step(in Input) Effects {
 		e.exited(in.Term)
 	case Resign:
 		e.resign()
+	case Change:
+		e.change(in.Voters)
 	}
 	e.persist()
 	out := e.out
@@ -302,9 +347,9 @@ func (e *Elector) Step(in Input) Effects {
 }
 
 // persist saves the term, the vote and the state when they changed; a
-// version stamps one value.
+// version stamps one value and one voter set.
 func (e *Elector) persist() {
-	now := Saved{Term: e.term, Vote: e.vote, Version: e.version, Value: e.value}
+	now := Saved{Term: e.term, Vote: e.vote, Version: e.version, Value: e.value, Voters: e.voters}
 	if now.Term != e.saved.Term || now.Vote != e.saved.Vote || now.Version != e.saved.Version {
 		e.saved = now
 		e.out.Save = &now
@@ -312,6 +357,9 @@ func (e *Elector) persist() {
 }
 
 func (e *Elector) majority() int { return len(e.voters)/2 + 1 }
+
+// voting reports whether e is among the voters of the state it holds.
+func (e *Elector) voting() bool { return slices.Contains(e.voters, e.self) }
 
 func (e *Elector) send(to string, m Message) {
 	e.out.Send = append(e.out.Send, Envelope{To: to, Msg: m})
@@ -353,8 +401,18 @@ func (e *Elector) leased(m Message) bool {
 	return (m.Kind == PreVote || m.Kind == Vote) && !m.Transfer && (e.role == Leader || e.role == Follower && e.heard)
 }
 
+// answer reports whether m answers a request or a heartbeat: what counts
+// toward a majority, and so only from a voter.
+func answer(m Message) bool {
+	return m.Kind == PreVoteReply || m.Kind == VoteReply || m.Kind == Ack
+}
+
+// deliver takes a message. Replies and acks count only from the voters of
+// the state e holds; requests, heartbeats and TimeoutNow come from anyone,
+// so that a voter the set gained hears its leader, and asks for votes,
+// before every voter holds the set that has it.
 func (e *Elector) deliver(from string, m Message) {
-	if from == e.self || !slices.Contains(e.voters, from) || e.leased(m) {
+	if from == e.self || e.leased(m) || answer(m) && !slices.Contains(e.voters, from) {
 		return
 	}
 	if m.Term > e.term {
@@ -388,7 +446,7 @@ func (e *Elector) deliver(from string, m Message) {
 			e.advance()
 		}
 	case TimeoutNow:
-		if m.Term == e.term && (e.role == Follower || e.role == PreCandidate) {
+		if m.Term == e.term && (e.role == Follower || e.role == PreCandidate) && e.voting() {
 			e.campaign(true)
 		}
 	}
@@ -416,16 +474,17 @@ func (e *Elector) onHeartbeat(from string, m Message) {
 		e.role, e.leader, e.heard = Follower, from, true
 		e.preVotes, e.votes = set{}, set{}
 		if m.HasState && m.Version.Newer(e.version) {
-			e.version, e.value = m.Version, bytes.Clone(m.Value)
+			e.version, e.value, e.voters = m.Version, bytes.Clone(m.Value), slices.Clone(m.Voters)
 		}
 		e.out.ResetElection = true
 	}
 	e.send(from, Message{Kind: Ack, Term: e.term, Version: e.version})
 }
 
-// campaigns reports whether the election timer has e ask for pre-votes.
+// campaigns reports whether the election timer has e ask for pre-votes: it
+// votes, and is not the leader, nor a follower backing off.
 func (e *Elector) campaigns() bool {
-	return e.role != Leader && (e.role != Follower || !e.backoff)
+	return e.voting() && e.role != Leader && (e.role != Follower || !e.backoff)
 }
 
 func (e *Elector) fire(t Timer) {
@@ -495,7 +554,7 @@ func (e *Elector) lead() {
 	e.preVotes, e.votes, e.acked = set{}, set{}, set{}
 	e.version = Version{Term: e.term}
 	clear(e.holds)
-	e.commit, e.singleton, e.resigning = Version{}, NotStarted, false
+	e.commit, e.singleton, e.resigning, e.changed = Version{}, NotStarted, false, Version{}
 	e.out.ResetElection = true
 	e.broadcast()
 	e.advance()
@@ -508,7 +567,7 @@ func (e *Elector) broadcast() {
 	for f := range e.others {
 		m := Message{Kind: Heartbeat, Term: e.term}
 		if e.version.Newer(e.holds[f]) {
-			m.HasState, m.Version, m.Value = true, e.version, e.value
+			m.HasState, m.Version, m.Value, m.Voters = true, e.version, e.value, e.voters
 		}
 		e.send(f, m)
 	}
@@ -608,4 +667,49 @@ func (e *Elector) resign() {
 		e.resigning, e.singleton = true, Stopped
 		e.out.HandOver = true
 	}
+}
+
+// settled reports whether the leader may change the voter set: a majority
+// holds a state of its term, and its last change, if any. Then any majority
+// of the next set shares a voter with any of every set still in use.
+func (e *Elector) settled() bool {
+	return e.commit.Term == e.term && e.commit.AtLeast(e.changed)
+}
+
+// change makes voters the voter set, if they are one voter apart from it
+// and keep the leader: the state's next version, with the new set, goes
+// out at once, and the new set's majority counts from then on.
+func (e *Elector) change(voters []string) {
+	vs, ok := sortedSet(voters)
+	switch {
+	case e.role != Leader || e.resigning:
+		e.out.NotLeader = true
+	case !e.settled():
+		e.out.Unsettled = true
+	case !ok || !slices.Contains(vs, e.self) || apart(e.voters, vs) != 1:
+		e.out.Invalid = true
+	default:
+		e.version = Version{Term: e.term, Seq: e.version.Seq + 1}
+		e.voters, e.changed = vs, e.version
+		maps.DeleteFunc(e.acked, func(v string, _ struct{}) bool { return !slices.Contains(vs, v) })
+		e.out.Changed = e.version
+		e.broadcast()
+		e.advance()
+	}
+}
+
+// apart is how many voters are in one of a and b and not the other.
+func apart(a, b []string) int {
+	n := 0
+	for _, v := range a {
+		if !slices.Contains(b, v) {
+			n++
+		}
+	}
+	for _, v := range b {
+		if !slices.Contains(a, v) {
+			n++
+		}
+	}
+	return n
 }

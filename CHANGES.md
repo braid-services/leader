@@ -6,6 +6,32 @@ whether voters of the last release and the new one can share an election;
 a change to what a `Store` holds says whether the new release loads what
 the last one saved.
 
+## Unreleased
+
+The voter set changes while the cluster runs, one node at a time, as
+Raft's single-server change does. Voters of v0.2.0 and this release can
+share an election, and a Store v0.2.0 saved loads; make no change to the
+voter set until every node runs this release, since an elector of v0.2.0
+keeps counting the set it started with. Once the set has changed, no node
+may go back to v0.2.0, which would ignore the set its Store holds.
+
+- **Breaking:** `Info` has `Voters`, a slice, so `Info` values no longer
+  compare with `==`.
+- **Breaking:** `Start` and `Child` no longer refuse a node outside
+  `Cluster.Voters`: it runs an elector that neither campaigns nor counts
+  until `AddVoter` adds it, and logs so at start. `Cluster.Voters` is the
+  set a node starts from while its Store holds none: the first voters, the
+  same on every node for as long as the cluster runs.
+- **Added:** `Cluster.AddVoter` and `Cluster.RemoveVoter`, which return
+  once a majority of the new set holds the change; `ErrLastVoter`;
+  `Info.Voters`, the voter set of the state the node holds.
+- **Added** to `braid.leader.v1`: `Peer.voters` and `Saved.voters`, the
+  state's voter set; `Status.voters` is that set, no longer
+  `Cluster.Voters`; `Change` and `Changed`.
+- `Call` and `Status` find the leader from the voter set the caller's own
+  elector holds, or `Cluster.Voters`, then from the set of the newest
+  state among the answers.
+
 ## v0.2.0 (2026-12-08)
 
 For braid.services/proc v0.2.0, whose `Hooks` is a struct of funcs, and

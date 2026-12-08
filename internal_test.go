@@ -1,9 +1,11 @@
 package leader
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"maps"
+	"slices"
 	"sync"
 	"testing"
 	"testing/synctest"
@@ -350,4 +352,108 @@ func failoverAfter(p *proc.Process[proto.Message], after ...proc.Msg[proto.Messa
 		return 0, 0, failover{}, err
 	}
 	return wake.Sub(news), e.core.Status().Role, e.exit, nil
+}
+
+// onElector runs check, on a process of node b, with the elector of b
+// among a, b and c, built by hand from an empty Store: what it sends to a
+// and c stays in the process's mailbox.
+func onElector(t *testing.T, check func(e *elector[*emptypb.Empty]) error) {
+	synctest.Test(t, func(t *testing.T) {
+		done := make(chan error, 1)
+		_, err := proctest.New(t, "b").Node("b").Spawn(func(p *proc.Process[proto.Message]) error {
+			spec, err := Spec[*emptypb.Empty]{
+				Cluster: Cluster{Name: "hand", Voters: []string{"a", "b", "c"}},
+				Store:   Memory(),
+				Singleton: func(*Lease[*emptypb.Empty], *emptypb.Empty) (actor.ChildSpec, error) {
+					return actor.ChildSpec{}, errors.New("none")
+				},
+			}.withDefaults()
+			if err == nil {
+				e := newElector(spec, p)
+				if e.core, err = core.New("b", spec.Cluster.Voters, core.Saved{}); err == nil {
+					e.relays = map[string]proc.PID{"a": p.PID(), "c": p.PID()}
+					err = check(e)
+				}
+			}
+			done <- err
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+	})
+}
+
+// A heartbeat of an elector older than voter sets carries none: its
+// receiver takes the state, and keeps its own set.
+// Guards I23.
+func TestHeartbeatWithoutVoters(t *testing.T) {
+	onElector(t, func(e *elector[*emptypb.Empty]) error {
+		hb := &leaderv1.Peer{Kind: leaderv1.Kind_KIND_HEARTBEAT, Term: 1, HasState: true, Version: &leaderv1.Version{Term: 1, Seq: 1}}
+		if err := e.handle(proc.Msg[proto.Message]{From: proc.PID{Node: "a"}, Body: hb}); err != nil {
+			return err
+		}
+		if v, vs := e.core.Status().Version, e.core.Voters(); v != (core.Version{Term: 1, Seq: 1}) || !slices.Equal(vs, []string{"a", "b", "c"}) {
+			return fmt.Errorf("holds %v, voters %q", v, vs)
+		}
+		return nil
+	})
+}
+
+// A vote request from outside the voter set, of a node holding no state,
+// is dropped: it was started with other first voters. One holding a state
+// is answered, as is one from a voter.
+// Guards I23.
+func TestVoteFromAnotherFirstSet(t *testing.T) {
+	onElector(t, func(e *elector[*emptypb.Empty]) error {
+		vote := func(from string, v *leaderv1.Version) error {
+			return e.handle(proc.Msg[proto.Message]{From: proc.PID{Node: from}, Body: &leaderv1.Peer{Kind: leaderv1.Kind_KIND_VOTE, Term: 1, Version: v}})
+		}
+		if err := vote("d", &leaderv1.Version{}); err != nil {
+			return err
+		}
+		if st := e.core.Status(); st.Term != 0 || st.Vote != "" {
+			return fmt.Errorf("took d's request: %+v", st)
+		}
+		if err := vote("a", &leaderv1.Version{}); err != nil {
+			return err
+		}
+		if st := e.core.Status(); st.Term != 1 || st.Vote != "a" {
+			return fmt.Errorf("a voter's request: %+v", st)
+		}
+		if !outsider(&leaderv1.Peer{Kind: leaderv1.Kind_KIND_PRE_VOTE}, "d", e.core.Voters()) ||
+			outsider(&leaderv1.Peer{Kind: leaderv1.Kind_KIND_PRE_VOTE, Version: &leaderv1.Version{Term: 1}}, "d", e.core.Voters()) ||
+			outsider(&leaderv1.Peer{Kind: leaderv1.Kind_KIND_HEARTBEAT}, "d", e.core.Voters()) {
+			return errors.New("outsider")
+		}
+		return nil
+	})
+}
+
+// A change is asked again only when the leader moved, was not settled, or
+// did not answer: any other answer, from this node or another, is final.
+// Guards I22.
+func TestRetry(t *testing.T) {
+	remote := func(err error) error { return &proc.RemoteError{Msg: err.Error()} }
+	for _, c := range []struct {
+		err  error
+		want bool
+	}{
+		{ErrNotLeader, true},
+		{remote(ErrNotLeader), true},
+		{errUnsettled, true},
+		{remote(errUnsettled), true},
+		{proc.ErrNoProc, true},
+		{context.DeadlineExceeded, true},
+		{ErrLastVoter, false},
+		{remote(ErrLastVoter), false},
+		{remote(errors.New("leader: the elector answers no *leaderv1.Change")), false},
+	} {
+		if got := retry(c.err); got != c.want {
+			t.Errorf("retry(%v): %t", c.err, got)
+		}
+	}
 }

@@ -37,6 +37,7 @@ if [ "${1:-}" = traces ]; then
   gen mbt3 mbtStep 20 80 three
   gen mbt5 mbtStep 5 80 five
   gen mbt1 mbtStep 2 30 one
+  gen mbt4 mbtStep 10 150 four
   gen mbt3 step 4 120 still
   ls "$dir"/*.itf.json | wc -l | xargs echo "traces in $dir:"
   [ "$failures" -eq 0 ]
@@ -50,7 +51,8 @@ done
 
 echo "== replays"
 for m in replayElect replayNoStore replayUnsavedVote replaySameTermClearsVote replayPreVoteLeader \
-  replayStaleVoteCounted replayOlderState replayOlderStateVote replayStartUncommitted replayTransferSkipsVote; do
+  replayStaleVoteCounted replayOlderState replayOlderStateVote replayStartUncommitted replayTransferSkipsVote \
+  replayMembers replayTwoAtOnce replayChangePending replayRaftBug replayChangeBeforeTermCommit; do
   "${quint[@]}" test --backend typescript --main "$m" "$spec/replay.qnt" || fail "quint test --main $m"
 done
 
@@ -72,7 +74,9 @@ sim elect step 20000 80
 sim mbt3 step 10000 150
 sim mbt5 step 5000 150
 sim mbt1 step 2000 60
+sim members4 step 20000 100
 sim mbt3 mbtStep 100 100
+sim mbt4 mbtStep 100 100
 
 if [ "${1:-}" = quick ]; then
   [ "$failures" -eq 0 ] && echo "ok" || echo "$failures failed"
@@ -138,11 +142,15 @@ breaks() {
 
 hold safety Safety
 hold handover Safety
+hold members Safety
 
 for w in LeaderElected SingletonStarted CheckpointCarried ReElected; do
   reach safety "$w"
 done
 reach handover HandedOver
+for w in ChangeCommitted JoinedLeads; do
+  reach members "$w"
+done
 
 breaks noStore VoteOnce
 breaks unsavedVote VoteOnce
@@ -153,6 +161,10 @@ breaks transferSkipsVote ElectionSafety
 breaks olderState CommittedSurvives
 breaks olderStateVote CommittedSurvives
 breaks startUncommitted SingletonCommitted
+breaks twoAtOnce CommittedSurvives
+breaks changePending CommittedSurvives
+# changeBeforeTermCommit is replayed only: its break needs five nodes and
+# three terms of the whole model, beyond TLC.
 
 [ "$failures" -eq 0 ] && echo "ok: every check as expected" || echo "$failures failed"
 [ "$failures" -eq 0 ]

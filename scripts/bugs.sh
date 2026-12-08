@@ -114,11 +114,17 @@ bug preVoteLeader ElectionSafety $core 's/e\.campaign\(false\)\n/e.campaign(fals
 bug transferSkipsVote ElectionSafety $core 's/e\.campaign\(true\)\n/e.campaign(true)\n\t\t\tif e.role != Leader {\n\t\t\t\te.lead()\n\t\t\t}\n/'
 bug olderState CommittedSurvives $core 's/m\.HasState && m\.Version\.Newer\(e\.version\)/m.HasState && m.Version != e.version/'
 bug olderStateVote CommittedSurvives $core 's/ && m\.Version\.AtLeast\(e\.version\)//g'
-bug startUncommitted SingletonCommitted $core 's/e\.commit, e\.singleton, e\.resigning = Version\{\}, NotStarted, false\n\te\.out\.ResetElection = true/e.commit, e.singleton, e.resigning = Version{}, Running, false\n\te.out.Start = &Start{Term: e.term, Value: e.value}\n\te.out.ResetElection = true/'
+bug startUncommitted SingletonCommitted $core 's/e\.commit, e\.singleton, e\.resigning, e\.changed = Version\{\}, NotStarted, false, Version\{\}\n\te\.out\.ResetElection = true/e.commit, e.singleton, e.resigning, e.changed = Version{}, Running, false, Version{}\n\te.out.Start = &Start{Term: e.term, Value: e.value}\n\te.out.ResetElection = true/'
+if [ "$mode" = tests ]; then
+  # FuzzCluster changes no voter set: these only the core's tests catch.
+  bug twoAtOnce CommittedSurvives $core 's/apart\(e\.voters, vs\) != 1/apart(e.voters, vs) > 2 || apart(e.voters, vs) == 0/'
+  bug changePending CommittedSurvives $core 's/ && e\.commit\.AtLeast\(e\.changed\)//'
+  bug changeBeforeTermCommit CommittedSurvives $core 's/e\.commit\.Term == e\.term && //'
+fi
 if [ "$mode" != tests ]; then
   # The shell sends what a step says before the step's save is done: what
   # was lost with the save is seen as never done (docs/INVARIANTS.md, I05).
-  bug sendBeforeSave 'ElectionSafety|CommittedSurvives|SingletonCommitted' elector.go 's/(eff := e\.core\.Step\(in\)\n)/$1\tfor _, env := range eff.Send {\n\t\t_ = e.p.SendTo(e.relays[env.To], wireMessage(env.Msg))\n\t}\n/; s/\t\t_ = e\.p\.SendTo\(e\.relays\[env\.To\], wireMessage\(env\.Msg\)\)\n(\t\tif env)/$1/'
+  bug sendBeforeSave 'ElectionSafety|CommittedSurvives|SingletonCommitted' elector.go 's/(eff := e\.core\.Step\(in\)\n)/$1\tfor _, env := range eff.Send {\n\t\t_ = e.p.SendTo(e.relay(env.To), wireMessage(env.Msg))\n\t}\n/; s/\t\t_ = e\.p\.SendTo\(e\.relay\(env\.To\), wireMessage\(env\.Msg\)\)\n(\t\tif env)/$1/'
 fi
 
 [ "$mode" != list ] || exit 0

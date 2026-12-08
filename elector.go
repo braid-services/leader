@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"braid.services/actor"
@@ -16,22 +17,23 @@ import (
 	leaderv1 "braid.services/leader/proto/braid/leader/v1"
 )
 
-// elector is the shell around a voter's core.Elector: it turns peers'
-// messages, timers, the singleton's checkpoints and exit, and Resign into
-// inputs, and carries out the effects. It decides only when timers fire.
+// elector is the shell around a node's core.Elector: it turns peers'
+// messages, timers, the singleton's checkpoints and exit, Resign and Change
+// into inputs, and carries out the effects. It decides only when timers
+// fire.
 type elector[S proto.Message] struct {
 	spec    Spec[S]
 	p       *proc.Process[proto.Message]
 	self    string
 	core    *core.Elector
-	relays  map[string]proc.PID // one per other voter
+	relays  map[string]proc.PID // one per peer sent to, spawned on the first send
 	down    map[string]bool     // peers whose elector a relay saw go, until heard from again
 	timers  [core.BackoffTimer + 1]time.Time
 	exit    failover                  // set by the leader's exit, until it fires
 	single  *singleton                // the singleton started last, until it is gone
 	pending *core.Start               // a Start that waits for single to be gone
 	queue   []core.Input              // inputs the effects gave rise to
-	checks  []waiter                  // calls of Checkpoint, until committed
+	checks  []waiter                  // calls of Checkpoint and Change, until committed
 	quits   []proc.Msg[proto.Message] // calls of Resign, until handed over
 }
 
@@ -57,9 +59,11 @@ type singleton struct {
 	stop bool // told to exit
 }
 
+// waiter is a call answered with resp once version is committed.
 type waiter struct {
 	version core.Version
 	m       proc.Msg[proto.Message]
+	resp    proto.Message
 }
 
 func newElector[S proto.Message](spec Spec[S], p *proc.Process[proto.Message]) *elector[S] {
@@ -80,14 +84,14 @@ func (e *elector[S]) run() error {
 	if e.core, err = core.New(e.self, e.spec.Cluster.Voters, saved); err != nil {
 		return err
 	}
-	name := ElectorName(e.spec.Cluster.Name)
-	for _, v := range e.spec.Cluster.Voters {
+	for _, v := range e.core.Voters() {
 		if v != e.self {
-			// Spawn fails only once the node stops, which ends the elector at
-			// its next Receive.
-			a, _ := e.p.Spawn(relay(v, name, e.spec.delay), proc.LinkParent(), proc.WithLabel("leader relay"))
-			e.relays[v] = a.PID()
+			e.relay(v) // to watch the voters from the start
 		}
+	}
+	if vs := e.core.Voters(); !slices.Contains(vs, e.self) {
+		e.p.Log().Warn("leader: this node is not among the voters, and will not campaign until AddVoter adds it",
+			"cluster", e.spec.Cluster.Name, "voters", vs)
 	}
 	e.arm(core.ElectionTimer, time.Now())
 	for {
@@ -117,7 +121,19 @@ func (e *elector[S]) load() (core.Saved, error) {
 	if err != nil {
 		return core.Saved{}, fmt.Errorf("leader: loading from the Store: %w", err)
 	}
-	return core.Saved{Term: s.GetTerm(), Vote: s.GetVote(), Version: versionOf(s.GetVersion()), Value: s.GetValue()}, nil
+	return core.Saved{Term: s.GetTerm(), Vote: s.GetVote(), Version: versionOf(s.GetVersion()), Value: s.GetValue(), Voters: s.GetVoters()}, nil
+}
+
+// relay is the relay to node's elector, spawned on the first call. Spawn
+// fails only once the node stops, which ends the elector at its next
+// Receive.
+func (e *elector[S]) relay(node string) proc.PID {
+	if pid, ok := e.relays[node]; ok {
+		return pid
+	}
+	a, _ := e.p.Spawn(relay(node, ElectorName(e.spec.Cluster.Name), e.spec.delay), proc.LinkParent(), proc.WithLabel("leader relay"))
+	e.relays[node] = a.PID()
+	return a.PID()
 }
 
 // step takes the core a step on in, and carries out its effects, then
@@ -129,6 +145,7 @@ func (e *elector[S]) step(in core.Input) (core.Effects, error) {
 	if eff.Save != nil {
 		b, err := proto.MarshalOptions{Deterministic: true}.Marshal(&leaderv1.Saved{
 			Term: eff.Save.Term, Vote: eff.Save.Vote, Version: wireVersion(eff.Save.Version), Value: eff.Save.Value,
+			Voters: eff.Save.Voters,
 		})
 		if err == nil {
 			err = e.spec.Store.Save(b)
@@ -141,7 +158,7 @@ func (e *elector[S]) step(in core.Input) (core.Effects, error) {
 		e.spec.observe(e.self, eff, e.core.Status())
 	}
 	for _, env := range eff.Send {
-		_ = e.p.SendTo(e.relays[env.To], wireMessage(env.Msg))
+		_ = e.p.SendTo(e.relay(env.To), wireMessage(env.Msg))
 		if env.Msg.Kind == core.TimeoutNow {
 			e.answerQuits(nil)
 		}
@@ -156,7 +173,7 @@ func (e *elector[S]) step(in core.Input) (core.Effects, error) {
 		e.checks = slices.DeleteFunc(e.checks, func(w waiter) bool {
 			done := eff.Commit.AtLeast(w.version)
 			if done {
-				e.reply(w.m, &leaderv1.Checkpointed{Version: wireVersion(w.version)}, nil)
+				e.reply(w.m, w.resp, nil)
 			}
 			return done
 		})
@@ -262,7 +279,7 @@ func (e *elector[S]) handle(m proc.Msg[proto.Message]) error {
 		return e.gone()
 	}
 	switch m.Body.(type) {
-	case *leaderv1.Checkpoint, *leaderv1.Resign, *leaderv1.Inquire:
+	case *leaderv1.Checkpoint, *leaderv1.Resign, *leaderv1.Change, *leaderv1.Inquire:
 	default:
 		if m.IsCall() {
 			e.reply(m, nil, fmt.Errorf("leader: the elector answers no %T", m.Body))
@@ -275,11 +292,18 @@ func (e *elector[S]) handle(m proc.Msg[proto.Message]) error {
 			return nil // of a newer protocol, or none
 		}
 		node := m.From.Node
+		if outsider(b, node, e.core.Voters()) {
+			return nil
+		}
 		if e.down[node] {
 			delete(e.down, node)
 			_ = e.p.SendTo(e.relays[node], &leaderv1.Watch{})
 		}
-		_, err := e.step(core.Receive{From: node, Msg: coreMessage(b)})
+		msg := coreMessage(b)
+		if msg.HasState && msg.Voters == nil { // an elector older than voter sets
+			msg.Voters = e.core.Voters()
+		}
+		_, err := e.step(core.Receive{From: node, Msg: msg})
 		return err
 	case *leaderv1.Checkpoint:
 		if m.From.Node != e.self { // a lease is this node's
@@ -291,10 +315,8 @@ func (e *elector[S]) handle(m proc.Msg[proto.Message]) error {
 		case err != nil || !m.IsCall():
 		case eff.NotLeader:
 			e.reply(m, nil, ErrNotLeader)
-		case eff.Commit.AtLeast(eff.Checkpointed):
-			e.reply(m, &leaderv1.Checkpointed{Version: wireVersion(eff.Checkpointed)}, nil)
 		default:
-			e.checks = append(e.checks, waiter{eff.Checkpointed, m})
+			e.await(m, eff.Checkpointed, &leaderv1.Checkpointed{Version: wireVersion(eff.Checkpointed)})
 		}
 		return err
 	case *leaderv1.Resign:
@@ -309,6 +331,8 @@ func (e *elector[S]) handle(m proc.Msg[proto.Message]) error {
 			e.quits = append(e.quits, m)
 		}
 		return err
+	case *leaderv1.Change:
+		return e.change(m, b)
 	case *leaderv1.Inquire:
 		s := e.status()
 		if n := b.GetName(); n != "" {
@@ -334,6 +358,71 @@ func (e *elector[S]) handle(m proc.Msg[proto.Message]) error {
 		}
 	}
 	return nil
+}
+
+// outsider reports whether p asks for a vote, or a pre-vote, from a node
+// outside voters that holds no state: one started with other first voters.
+// A node a change added holds the state that added it, and with the same
+// first voters, a voter whose set lacks the node holds a newer state than
+// it, and would refuse it anyway.
+func outsider(p *leaderv1.Peer, node string, voters []string) bool {
+	k := p.GetKind()
+	return (k == leaderv1.Kind_KIND_PRE_VOTE || k == leaderv1.Kind_KIND_VOTE) &&
+		versionOf(p.GetVersion()) == (core.Version{}) && !slices.Contains(voters, node)
+}
+
+// await answers m with resp once version is committed: now, if it is.
+func (e *elector[S]) await(m proc.Msg[proto.Message], version core.Version, resp proto.Message) {
+	if e.core.Status().Commit.AtLeast(version) {
+		e.reply(m, resp, nil)
+	} else {
+		e.checks = append(e.checks, waiter{version, m, resp})
+	}
+}
+
+// change takes a call of Change. The leader adds the node or removes it,
+// and answers once a majority of the new set holds the change; a change
+// already made, once a majority holds the leader's state, which has it. A
+// leader asked to remove itself hands over first: the next leader removes
+// it.
+func (e *elector[S]) change(m proc.Msg[proto.Message], b *leaderv1.Change) error {
+	st, vs, node := e.core.Status(), e.core.Voters(), b.GetNode()
+	switch {
+	case node == "":
+		e.reply(m, nil, errors.New("leader: Change names no node"))
+		return nil
+	case st.Role != core.Leader:
+		e.reply(m, nil, ErrNotLeader)
+		return nil
+	case slices.Contains(vs, node) != b.GetRemove():
+		e.await(m, st.Version, &leaderv1.Changed{Version: wireVersion(st.Version), Voters: vs})
+		return nil
+	case node == e.self && len(vs) == 1:
+		e.reply(m, nil, ErrLastVoter)
+		return nil
+	case node == e.self:
+		_, err := e.step(core.Resign{}) // which saves nothing
+		e.reply(m, nil, ErrNotLeader)
+		return err
+	}
+	if b.GetRemove() {
+		vs = slices.DeleteFunc(vs, func(v string) bool { return v == node })
+	} else {
+		vs = append(vs, node)
+	}
+	// The leader's own set with one other node put in or taken out: the core
+	// refuses it only while unsettled, or handing over.
+	eff, err := e.step(core.Change{Voters: vs})
+	switch {
+	case err != nil:
+	case eff.Unsettled:
+		e.reply(m, nil, errUnsettled)
+	case eff.Changed == (core.Version{}):
+		e.reply(m, nil, ErrNotLeader)
+	default:
+		e.await(m, eff.Changed, &leaderv1.Changed{Version: wireVersion(eff.Changed), Voters: e.core.Voters()})
+	}
+	return err
 }
 
 // start builds the singleton and adds it to the supervisor, which answers
@@ -409,7 +498,7 @@ func (e *elector[S]) status() *leaderv1.Status {
 		Role:    wireRole(st.Role),
 		Term:    st.Term,
 		Leader:  st.Leader,
-		Voters:  slices.Sorted(slices.Values(e.spec.Cluster.Voters)),
+		Voters:  e.core.Voters(),
 		Version: wireVersion(st.Version),
 	}
 	if e.single != nil && !e.single.stop { // only a leader's: a step down stops it
@@ -427,6 +516,7 @@ func (e *elector[S]) inspect() map[string]string {
 		"leader":    st.Leader,
 		"state":     fmt.Sprintf("%d.%d", st.Version.Term, st.Version.Seq),
 		"singleton": st.Singleton.String(),
+		"voters":    strings.Join(e.core.Voters(), ","),
 	}
 	if at := e.timers[core.BackoffTimer]; !at.IsZero() {
 		out["backoff"] = time.Until(at).Round(time.Millisecond).String()
@@ -494,13 +584,13 @@ func wireVersion(v core.Version) *leaderv1.Version {
 func wireMessage(m core.Message) *leaderv1.Peer {
 	return &leaderv1.Peer{
 		Kind: leaderv1.Kind(m.Kind), Term: m.Term, Granted: m.Granted, Transfer: m.Transfer,
-		HasState: m.HasState, Version: wireVersion(m.Version), Value: m.Value,
+		HasState: m.HasState, Version: wireVersion(m.Version), Value: m.Value, Voters: m.Voters,
 	}
 }
 
 func coreMessage(p *leaderv1.Peer) core.Message {
 	return core.Message{
 		Kind: core.Kind(p.GetKind()), Term: p.GetTerm(), Granted: p.GetGranted(), Transfer: p.GetTransfer(),
-		HasState: p.GetHasState(), Version: versionOf(p.GetVersion()), Value: p.GetValue(),
+		HasState: p.GetHasState(), Version: versionOf(p.GetVersion()), Value: p.GetValue(), Voters: p.GetVoters(),
 	}
 }

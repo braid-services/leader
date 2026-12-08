@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -387,7 +388,7 @@ func TestStrayMessages(t *testing.T) {
 		if now, _ := w.c.Node(l).Whereis(leader.ElectorName("count")); now != pid {
 			t.Fatalf("the elector restarted: %v, then %v", pid, now)
 		}
-		if now := w.status(l); now != i {
+		if now := w.status(l); !reflect.DeepEqual(now, i) {
 			t.Fatalf("%+v, then %+v", i, now)
 		}
 		w.mustAdd("x", 0, 5)

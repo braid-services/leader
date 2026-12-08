@@ -3,7 +3,8 @@
 `election.qnt` models, in [Quint](https://quint-lang.org) 0.35.0, the
 election as `internal/core` has it: Raft's election without the log, with
 pre-votes, leases, the leader's quorum check, the state the leader stamps
-and replicates, the singleton, its checkpoints, Resign and the hand-over.
+and replicates, the voter set in it and its changes, the singleton, its
+checkpoints, Resign and the hand-over.
 TLC checks an abstract form of it over every state within the bounds; the
 whole model is replayed, simulated, and replayed again against the Go core.
 
@@ -17,11 +18,14 @@ A change to a transition of the core changes the model in the same commit.
 
 ## What is modelled
 
-`N` voters, a fixed set, each with its term, vote, role, state and Store;
-a leader's record of what each voter holds, its commit, its singleton
-(none, running, stopping, stopped) and whether it resigns. A state is its
-lineage: the versions it went through, so that one state descending from
-another is a prefix check. The network is a set of messages that only
+`N` nodes, each with its term, vote, role, state and Store; the first
+`INIT` vote at first. A state carries its voter set, and each node uses
+the set of the newest state it holds. A leader's record of what each voter
+holds, its commit, its last change to the voter set, its singleton (none,
+running, stopping, stopped) and whether it resigns. A state is its
+lineage: the versions it went through, each marked as a checkpoint or a
+change of the voter set, so that one state descending from another is a
+prefix check. The network is a set of messages that only
 grows: a message may be delivered any number of times, in any order, or
 never. A step and its save are one, as the core returns a save before the
 sends that tell of it.
@@ -35,21 +39,26 @@ sends that tell of it.
 | `Checkpoint(v)` | `Checkpoint{Term, Value}` |
 | `SingletonExit(v)` | `Exited{Term}`: a failure, or the stop Resign asked for |
 | `Resign(v)` | `Resign{}` |
+| `ChangeVoters(v, nv)` | `Change{Voters}`: the leader's change, refused unless one voter apart, with the leader, and settled |
 | `Restart(v)` | `New` with what the Store last saved |
 | `Deliver(m)` | `Receive{From, Msg}`: `deliver`, and the handler of the message's kind |
 
 The bounds disable a step that would pass them and change no step, so
 every step of the model is a step of the core: `MAX_TERM` (no campaign
-past it) and `MAX_SEQ` (checkpoints per term).
+past it) and `MAX_SEQ` (checkpoints and changes per term). `ChangeVoters`
+runs only where `CHANGES` is set.
 
-| Instance | N | `MAX_TERM` | `MAX_SEQ` | Abstract | Resign | Checked by |
-|---|---|---|---|---|---|---|
-| `safety` | 3 | 2 | 1 | yes | no | TLC |
-| `handover` | 3 | 2 | 0 | yes | yes | TLC |
-| `elect` | 3 | 3 | 1 | no | yes | replays, simulation |
-| `mbt3` | 3 | 6 | 3 | no | yes | simulation, the core's traces |
-| `mbt5` | 5 | 4 | 2 | no | yes | simulation, the core's traces |
-| `mbt1` | 1 | 4 | 3 | no | yes | simulation, the core's traces |
+| Instance | N | First voters | `MAX_TERM` | `MAX_SEQ` | Abstract | Resign | Changes | Checked by |
+|---|---|---|---|---|---|---|---|---|
+| `safety` | 3 | 3 | 2 | 1 | yes | no | no | TLC |
+| `handover` | 3 | 3 | 2 | 0 | yes | yes | no | TLC |
+| `members` | 3 | 2 | 2 | 1 | yes | no | yes | TLC |
+| `elect` | 3 | 3 | 3 | 1 | no | yes | no | replays, simulation |
+| `members4` | 4 | 3 | 3 | 2 | no | yes | yes | simulation |
+| `mbt3` | 3 | 3 | 6 | 3 | no | yes | no | simulation, the core's traces |
+| `mbt5` | 5 | 5 | 4 | 2 | no | yes | no | simulation, the core's traces |
+| `mbt1` | 1 | 1 | 4 | 3 | no | yes | no | simulation, the core's traces |
+| `mbt4` | 4 | 3 | 6 | 3 | no | yes | yes | simulation, the core's traces |
 
 `handover` checkpoints nothing: with one checkpoint a term, TLC had found
 3.7 million states and was still at depth 23 after 40 minutes on 12
@@ -82,6 +91,12 @@ whole model then maps to a step of the abstract model, or to none:
 | a pre-vote, a reply to one, a rejected vote reply, a heartbeat without the state, or an ack of an older version is delivered | `Adopt` if its term is newer; `StepDown` if it is a heartbeat that reaches a candidate of its term; none otherwise |
 | any other | the same step |
 
+A change of the voter set is the same step in both: it reads the
+leader's commit and last change, which the map keeps, and narrows its
+`acked`, which the map clears. Both drop a reply or an ack from outside
+the receiver's voter set, and neither has a node outside its set
+campaign.
+
 `Adopt` needs a kept message of the term to the voter. There is one: the
 first voter to reach a term campaigned in it, and sent every other voter a
 vote request. A heartbeat goes out without the state only to a voter whose
@@ -98,8 +113,9 @@ replayed in the whole model, tells.
 
 ## What is not
 
-- Changes to the voter set: a later release (`docs/DESIGN.md`, Fixed
-  voters).
+- `Cluster.AddVoter` and `RemoveVoter`: the shell's search for the leader,
+  and the leader's own removal, which resigns first. `ChangeVoters` takes
+  any set; the core refuses the same as the model.
 - Time. Timers fire in any order; a lease is a flag the election timer
   clears. So nothing here says two singletons never run at once: a leader
   cut off runs on until its quorum check, while the next one starts.
@@ -123,6 +139,7 @@ read from the messages.
 | `CommittedSurvives` | a state a majority held in its leader's term (a checkpoint answered) is in the state of every leader of a later term |
 | `StartedSurvives` | so is the state every singleton started from |
 | `SingletonCommitted` | a leader's singleton runs only once a majority holds the state it started from |
+| `LeaderVotes` | a leader is among the voters of the state it holds |
 
 ## Witnesses
 
@@ -137,11 +154,15 @@ witness is a state that must be reachable; TLC is asked to find it
 | `CheckpointCarried` | `safety` | a checkpoint a majority held, and a leader of a later term |
 | `ReElected` | `safety` | a voter leading two terms |
 | `HandedOver` | `handover` | a leader of the term a TimeoutNow began |
+| `ChangeCommitted` | `members` | a change of the voter set a majority of the new set held |
+| `JoinedLeads` | `members` | a node the set gained, elected |
 
 ## Variants
 
 Each puts one bug back, and must fail: TLC finds a state that breaks the
 property named, and a trace in `replay.qnt` breaks it in the whole model.
+`changeBeforeTermCommit` only the replay: its trace needs five nodes and
+three terms of the whole model, beyond TLC.
 
 | Instance | The bug | Must break |
 |---|---|---|
@@ -154,11 +175,14 @@ property named, and a trace in `replay.qnt` breaks it in the whole model.
 | `olderState` | a follower takes any state its leader sends, an older one too | `CommittedSurvives` |
 | `olderStateVote` | a vote for a candidate holding older state | `CommittedSurvives` |
 | `startUncommitted` | the singleton starts on election | `SingletonCommitted`; `StartedSurvives` in `replay.qnt` |
+| `twoAtOnce` | a change of two voters at once | `CommittedSurvives` |
+| `changePending` | a change while the last is not yet held by a majority | `CommittedSurvives` |
+| `changeBeforeTermCommit` | a change before a majority holds a state of the leader's term: Raft's single-server change as published, before Ongaro's fix on raft-dev in 2015 (whole model, five nodes, `replay.qnt` only) | `CommittedSurvives` |
 
 ## The core
 
-`internal/core`'s `TestConformance` replays traces of `mbt3`, `mbt5` and
-`mbt1` (`quint run --mbt`) against the core, step by step: the input each
+`internal/core`'s `TestConformance` replays traces of `mbt3`, `mbt5`,
+`mbt1` and `mbt4` (`quint run --mbt`) against the core, step by step: the input each
 step took goes to its voter's elector, and then every voter's fields, what
 the step sent, saved, started and stopped must be the model's. Traces of
 fixed seeds are in `internal/core/testdata/traces`; for fresh ones:

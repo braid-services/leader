@@ -40,6 +40,9 @@ message Peer {
   Version version = 6;
   // The singleton's state, marshalled.
   bytes value = 7;
+  // The state's voter set, sorted. A heartbeat of an elector older than
+  // the field carries none: its receiver keeps its own.
+  repeated string voters = 8;
 }
 
 // Saved is what a Store holds: an elector's term, its vote in it, and the
@@ -50,6 +53,9 @@ message Saved {
   string vote = 2;
   Version version = 3;
   bytes value = 4;
+  // The state's voter set, sorted; none in a Store that never held one,
+  // which starts from the cluster's first voters.
+  repeated string voters = 5;
 }
 
 // Checkpoint is the leader's singleton's state for term. Called, it is
@@ -71,6 +77,19 @@ message Resign {}
 // Resigned answers Resign.
 message Resigned {}
 
+// Change asks the leader to add node to the voter set, or to remove it.
+// Answered with Changed once a majority of the new set holds it.
+message Change {
+  string node = 1;
+  bool remove = 2;
+}
+
+// Changed answers Change: the version that holds the voter set, and the set.
+message Changed {
+  Version version = 1;
+  repeated string voters = 2;
+}
+
 // Role is what an elector is to its cluster.
 enum Role {
   ROLE_UNSPECIFIED = 0;
@@ -91,6 +110,7 @@ message Status {
   uint64 term = 2;
   // The leader's node, or empty while none is known.
   string leader = 3;
+  // The voter set of the state this elector holds, sorted.
   repeated string voters = 4;
   // The singleton, on the leader, once it runs.
   braid.proc.v1.PID singleton = 5;

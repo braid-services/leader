@@ -1,9 +1,7 @@
 package leader_test
 
 import (
-	"context"
 	"strings"
-	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -12,13 +10,10 @@ import (
 
 	"braid.services/actor"
 	"braid.services/leader"
-	"braid.services/proc"
-	"braid.services/proc/proctest"
 )
 
 // A spec missing what it needs, or with timings that cannot work, is
-// refused, by Start and by Child, as is a Start on a node that does not
-// vote.
+// refused, by Start and by Child.
 func TestSpecRefused(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		w := newWorld(t, "a", "b", "c")
@@ -53,9 +48,6 @@ func TestSpecRefused(t *testing.T) {
 		if _, err := leader.Start(w.c.Node("a"), anyState); err == nil || !strings.Contains(err.Error(), "message type") {
 			t.Errorf("an interface for the state: %v", err)
 		}
-		if _, err := leader.Start(w.c.Node("x"), w.spec("a")); err == nil || !strings.Contains(err.Error(), "not among the voters") {
-			t.Errorf("x started: %v", err)
-		}
 	})
 }
 
@@ -81,48 +73,6 @@ func TestChild(t *testing.T) {
 	})
 }
 
-// exits records the reasons the processes named name exit with.
-type exits struct {
-	name    string
-	mu      sync.Mutex
-	reasons []string
-}
-
-func (h *exits) OnExit(i proc.Info, reason string) {
-	if i.Name == h.name {
-		h.mu.Lock()
-		defer h.mu.Unlock()
-		h.reasons = append(h.reasons, reason)
-	}
-}
-
-// Child on a node that does not vote starts no elector, which says why:
-// its supervisor gives up.
-func TestChildOnANonVoter(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		h := &exits{name: leader.ElectorName("count")}
-		w := newWorldWith(t, []proctest.Option{proctest.WithHooks(proc.Hooks{OnExit: h.OnExit})}, "a")
-		child, err := leader.Child("election", w.spec("a"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		sup, err := actor.Supervise(w.c.Node("x"), actor.Spec{Children: []actor.ChildSpec{child}})
-		if err != nil {
-			t.Fatal(err)
-		}
-		ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
-		defer cancel()
-		if _, err := w.c.Node("x").Wait(ctx, sup); err != nil {
-			t.Fatal(err)
-		}
-		h.mu.Lock()
-		defer h.mu.Unlock()
-		if len(h.reasons) == 0 || !strings.Contains(h.reasons[0], "voters must name this node") {
-			t.Fatalf("%q", h.reasons)
-		}
-	})
-}
-
 // The elector shows what it believes through proc's Inspect, and its
 // relays are labelled.
 func TestInspect(t *testing.T) {
@@ -131,7 +81,7 @@ func TestInspect(t *testing.T) {
 		w.mustAdd("a", 1, 1)
 		l := w.leaderOf()
 		m := w.inspect(l)
-		if m["role"] != "leader" || m["leader"] != l || m["term"] == "" || m["state"] != m["term"]+".1" || m["singleton"] != "running" {
+		if m["role"] != "leader" || m["leader"] != l || m["term"] == "" || m["state"] != m["term"]+".1" || m["singleton"] != "running" || m["voters"] != "a,b,c" {
 			t.Fatalf("%v", m)
 		}
 		if _, ok := m["backoff"]; ok {

@@ -26,14 +26,17 @@ type routed struct {
 	env  Envelope
 }
 
-func newNet(t *testing.T, n int) *net {
+func newNet(t *testing.T, n int) *net { return newNetOf(t, n, n) }
+
+// newNetOf runs n electors, the first of which vote at first.
+func newNetOf(t *testing.T, n, first int) *net {
 	t.Helper()
 	nt := &net{t: t, es: map[string]*Elector{}, store: map[string]Saved{}, last: map[string]Effects{}, all: map[string][]Effects{}}
 	for i := range n {
 		nt.names = append(nt.names, fmt.Sprintf("n%d", i))
 	}
 	for _, v := range nt.names {
-		e, err := New(v, nt.names, Saved{})
+		e, err := New(v, nt.names[:first], Saved{})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -94,10 +97,16 @@ func (n *net) elect(v string) *Elector {
 }
 
 func TestNewRefusesVoters(t *testing.T) {
-	for _, vs := range [][]string{nil, {"a", "b"}, {"x", "x", "b"}, {"x", ""}} {
+	for _, vs := range [][]string{nil, {"x", "x", "b"}, {"x", ""}} {
 		if _, err := New("x", vs, Saved{}); !errors.Is(err, ErrVoters) {
 			t.Errorf("New(x, %q): %v", vs, err)
 		}
+	}
+	if _, err := New("", []string{"a"}, Saved{}); !errors.Is(err, ErrVoters) {
+		t.Errorf("New of no node: %v", err)
+	}
+	if _, err := New("a", []string{"a"}, Saved{Voters: []string{"b", "b"}}); !errors.Is(err, ErrVoters) {
+		t.Errorf("New from a Store's voters twice: %v", err)
 	}
 	e, err := New("b", []string{"c", "b", "a"}, Saved{Term: 4, Vote: "c", Version: Version{3, 2}, Value: []byte("s")})
 	if err != nil {
@@ -105,6 +114,25 @@ func TestNewRefusesVoters(t *testing.T) {
 	}
 	if !slices.Equal(e.voters, []string{"a", "b", "c"}) || e.term != 4 || e.vote != "c" || e.version != (Version{3, 2}) || string(e.value) != "s" || e.role != Follower {
 		t.Errorf("New: %+v", e)
+	}
+}
+
+// A Store's voter set is the elector's, whatever the first voters were;
+// a node outside the first voters starts outside the set.
+func TestNewVoters(t *testing.T) {
+	e, err := New("d", []string{"a", "b", "c"}, Saved{Voters: []string{"d", "a"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(e.Voters(), []string{"a", "d"}) || !e.voting() {
+		t.Errorf("from the Store: %q", e.Voters())
+	}
+	f, err := New("d", []string{"a", "b", "c"}, Saved{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(f.Voters(), []string{"a", "b", "c"}) || f.voting() || !slices.Equal(f.saved.Voters, f.voters) {
+		t.Errorf("first: %q", f.Voters())
 	}
 }
 
@@ -124,7 +152,7 @@ func TestNames(t *testing.T) {
 			t.Errorf("%q, want %q", c.got, c.want)
 		}
 	}
-	for _, in := range []Input{Receive{}, Fire{}, Checkpoint{}, Exited{}, Resign{}} {
+	for _, in := range []Input{Receive{}, Fire{}, Checkpoint{}, Exited{}, Resign{}, Change{}} {
 		in.input()
 	}
 }
@@ -137,7 +165,7 @@ func TestElectionStartsSingleton(t *testing.T) {
 	}
 	n.flush()
 	e := n.es["n0"]
-	if st := e.Status(); st != (Status{Role: Leader, Term: 1, Leader: "n0", Vote: "n0", Version: Version{1, 0}, Singleton: Running}) {
+	if st := e.Status(); st != (Status{Role: Leader, Term: 1, Leader: "n0", Vote: "n0", Version: Version{1, 0}, Commit: Version{1, 0}, Singleton: Running}) {
 		t.Fatalf("n0: %+v", st)
 	}
 	for _, f := range []string{"n1", "n2"} {
@@ -162,14 +190,18 @@ func TestSingleVoter(t *testing.T) {
 	}
 }
 
-// Guards I09.
+// Guards I09, I23.
 func TestIgnored(t *testing.T) {
 	n := newNet(t, 3)
 	e := n.es["n1"]
 	vote := Message{Kind: Vote, Term: 5}
-	for _, from := range []string{"n1", "n9"} {
-		if eff := n.step("n1", Receive{From: from, Msg: vote}); len(eff.Send) != 0 || e.term != 0 {
-			t.Errorf("from %s: %+v, term %d", from, eff, e.term)
+	if eff := n.step("n1", Receive{From: "n1", Msg: vote}); len(eff.Send) != 0 || e.term != 0 {
+		t.Errorf("from itself: %+v, term %d", eff, e.term)
+	}
+	// Answers count only from voters: a node outside the set's are dropped.
+	for _, m := range []Message{{Kind: PreVoteReply, Term: 5, Granted: true}, {Kind: VoteReply, Term: 5, Granted: true}, {Kind: Ack, Term: 5}} {
+		if eff := n.step("n1", Receive{From: "n9", Msg: m}); len(eff.Send) != 0 || e.term != 0 {
+			t.Errorf("%v from n9: %+v, term %d", m.Kind, eff, e.term)
 		}
 	}
 	n.elect("n0")
@@ -552,5 +584,132 @@ func TestHandOverWaitsForTheSingleton(t *testing.T) {
 	}
 	if n.step("n0", Fire{HandOverTimer}); e.role == Leader {
 		t.Errorf("leads on")
+	}
+}
+
+// TestChangeAddsVoter: the leader adds a node, which takes the new set from
+// its heartbeat, votes from then on, and counts toward the majority.
+// Guards I22, I23.
+func TestChangeAddsVoter(t *testing.T) {
+	n := newNetOf(t, 4, 3)
+	d := n.es["n3"]
+	if n.step("n3", Fire{ElectionTimer}); d.role != Follower || len(n.queue) != 0 {
+		t.Fatalf("a node outside the set campaigned: %v, %+v", d.role, n.queue)
+	}
+	e := n.elect("n0")
+	eff := n.step("n0", Change{Voters: []string{"n3", "n0", "n1", "n2"}})
+	if eff.Changed != (Version{1, 1}) || eff.Save == nil || !slices.Equal(eff.Save.Voters, []string{"n0", "n1", "n2", "n3"}) || len(eff.Send) != 3 {
+		t.Fatalf("change: %+v", eff)
+	}
+	if hb := eff.Send[2]; hb.To != "n3" || !hb.Msg.HasState || !slices.Equal(hb.Msg.Voters, e.voters) {
+		t.Errorf("heartbeat to n3: %+v", hb)
+	}
+	// Until a majority of the four holds it, the next change waits.
+	if eff := n.step("n0", Change{Voters: []string{"n0", "n1", "n2"}}); !eff.Unsettled {
+		t.Errorf("a change while one is under way: %+v", eff)
+	}
+	n.flush()
+	if e.commit != (Version{1, 1}) || !slices.Equal(d.Voters(), e.voters) || !d.voting() || n.store["n3"].Voters == nil {
+		t.Fatalf("commit %v; n3 holds %q", e.commit, d.Voters())
+	}
+	// n3 votes: elected with the votes of three of the four.
+	n.drop()
+	n.lapse()
+	delete(n.es, "n0")
+	n.step("n3", Fire{ElectionTimer})
+	n.queue = slices.DeleteFunc(n.queue, func(r routed) bool { return r.env.To == "n0" })
+	for len(n.queue) > 0 {
+		r := n.queue[0]
+		n.queue = n.queue[1:]
+		if r.env.To != "n0" {
+			n.step(r.env.To, Receive{From: r.from, Msg: r.env.Msg})
+		}
+	}
+	if d.role != Leader || d.term != 2 || d.singleton != Running {
+		t.Errorf("n3: %v term %d, singleton %v", d.role, d.term, d.singleton)
+	}
+}
+
+// TestChangeRemovesVoter: the leader removes a voter; a majority of the
+// rest commits it, and the removed voter's acks count no more.
+// Guards I23.
+func TestChangeRemovesVoter(t *testing.T) {
+	n := newNet(t, 3)
+	e := n.elect("n0")
+	if eff := n.step("n0", Change{Voters: []string{"n0", "n1"}}); eff.Changed != (Version{1, 1}) || len(eff.Send) != 1 || eff.Send[0].To != "n1" {
+		t.Fatalf("change: %+v", eff)
+	}
+	if !slices.Equal(keys(e.acked), []string{"n1"}) {
+		t.Errorf("acked from outside the set kept: %q", keys(e.acked))
+	}
+	n.flush()
+	if e.commit != (Version{1, 1}) || !slices.Equal(e.voters, []string{"n0", "n1"}) {
+		t.Fatalf("commit %v, voters %q", e.commit, e.voters)
+	}
+	// An ack from n2, outside the set now, keeps no quorum.
+	n.step("n0", Fire{ElectionTimer}) // a quorum check: n1 acked
+	n.step("n0", Receive{From: "n2", Msg: Message{Kind: Ack, Term: 1, Version: Version{1, 0}}})
+	if n.step("n0", Fire{ElectionTimer}); e.role == Leader {
+		t.Error("kept by an ack from outside the set")
+	}
+}
+
+// TestChangeRefusals: a change is taken from a leader settled in its term,
+// one voter apart, and keeping the leader.
+// Guards I21, I22.
+func TestChangeRefusals(t *testing.T) {
+	n := newNetOf(t, 4, 3)
+	if eff := n.step("n0", Change{Voters: []string{"n0", "n1", "n2", "n3"}}); !eff.NotLeader || eff.Changed != (Version{}) {
+		t.Errorf("a follower's: %+v", eff)
+	}
+	e := n.es["n0"]
+	n.step("n0", Fire{ElectionTimer})
+	n.flushUntil(func() bool { return e.role == Leader })
+	n.drop()
+	if eff := n.step("n0", Change{Voters: []string{"n0", "n1", "n2", "n3"}}); !eff.Unsettled {
+		t.Errorf("before a majority holds the state of its term: %+v", eff)
+	}
+	n.step("n0", Fire{HeartbeatTimer})
+	n.flush()
+	for _, vs := range [][]string{
+		{"n0", "n1", "n2"},       // the set it is
+		{"n0", "n1", "n3"},       // two apart
+		{"n1", "n2"},             // without the leader
+		{"n0", "n1", "n2", "n2"}, // a voter twice
+		{"n0", "n1", "n2", ""},   // an empty one
+	} {
+		if eff := n.step("n0", Change{Voters: vs}); !eff.Invalid || eff.Changed != (Version{}) || eff.Save != nil || len(eff.Send) != 0 {
+			t.Errorf("Change(%q): %+v", vs, eff)
+		}
+	}
+	n.step("n0", Resign{})
+	if eff := n.step("n0", Change{Voters: []string{"n0", "n1", "n2", "n3"}}); !eff.NotLeader {
+		t.Errorf("while handing over: %+v", eff)
+	}
+}
+
+// A heartbeat's set, newer state and all, is taken; an older one is not.
+// Guards I23.
+func TestHeartbeatCarriesVoters(t *testing.T) {
+	e, err := New("n1", []string{"n0", "n1", "n2"}, Saved{Term: 2, Version: Version{2, 3}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.Step(Receive{From: "n0", Msg: Message{Kind: Heartbeat, Term: 2, HasState: true, Version: Version{2, 2}, Voters: []string{"n0"}}})
+	if !slices.Equal(e.Voters(), []string{"n0", "n1", "n2"}) {
+		t.Errorf("an older state's set: %q", e.Voters())
+	}
+	vs := []string{"n0", "n9"}
+	eff := e.Step(Receive{From: "n0", Msg: Message{Kind: Heartbeat, Term: 2, HasState: true, Version: Version{2, 4}, Voters: vs}})
+	vs[1] = "changed"
+	if !slices.Equal(e.Voters(), []string{"n0", "n9"}) || eff.Save == nil || !slices.Equal(eff.Save.Voters, []string{"n0", "n9"}) || e.voting() {
+		t.Errorf("a newer state's set: %q, %+v", e.Voters(), eff.Save)
+	}
+	// Out of the set, it neither campaigns nor takes a TimeoutNow.
+	if eff := e.Step(Fire{ElectionTimer}); len(eff.Send) != 0 || e.role != Follower {
+		t.Errorf("campaigned: %+v", eff)
+	}
+	if eff := e.Step(Receive{From: "n0", Msg: Message{Kind: TimeoutNow, Term: 2}}); len(eff.Send) != 0 || e.role != Follower {
+		t.Errorf("took a TimeoutNow: %+v", eff)
 	}
 }

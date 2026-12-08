@@ -24,7 +24,7 @@ import (
 // The traces under testdata/traces always run; LEADER_TRACES names a
 // directory of more, which CI fills with fresh seeds.
 
-// Guards I01, I02, I03, I04, I07, I08, I10, I11.
+// Guards I01, I02, I03, I04, I07, I08, I10, I11, I23.
 func TestConformance(t *testing.T) {
 	files, err := filepath.Glob("testdata/traces/*.itf.json.gz")
 	if err != nil {
@@ -109,14 +109,17 @@ func version(v any) Version {
 }
 
 // lineage encodes a model's state, the checkpoints it went through, as
-// the bytes the core carries.
+// the bytes the core carries: a change to the voter set keeps them.
 func lineage(v any) []byte {
 	var b []byte
-	for i, c := range v.([]any) {
-		if i > 0 {
+	for _, c := range v.([]any) {
+		if rec(c)["change"].(bool) {
+			continue
+		}
+		if len(b) > 0 {
 			b = append(b, ';')
 		}
-		x := version(c)
+		x := version(rec(c)["version"])
 		b = fmt.Appendf(b, "%d.%d", x.Term, x.Seq)
 	}
 	return b
@@ -150,12 +153,13 @@ func message(v any) (src, dst string, m Message) {
 		HasState: r["hasState"].(bool),
 		Version:  version(r["version"]),
 		Value:    lineage(r["value"]),
+		Voters:   names(r["voters"]),
 	}
 }
 
 // key is a message as a set of them tells it apart.
 func key(src, dst string, m Message) string {
-	return fmt.Sprintf("%s>%s %v t%d g%t x%t s%t %v %q", src, dst, m.Kind, m.Term, m.Granted, m.Transfer, m.HasState, m.Version, m.Value)
+	return fmt.Sprintf("%s>%s %v t%d g%t x%t s%t %v %q %q", src, dst, m.Kind, m.Term, m.Granted, m.Transfer, m.HasState, m.Version, m.Value, m.Voters)
 }
 
 func messages(v any) map[string]bool {
@@ -168,11 +172,15 @@ func messages(v any) map[string]bool {
 
 func saved(v any) Saved {
 	r := rec(v)
-	return Saved{Term: uint64(num(r["term"])), Vote: name(num(r["vote"])), Version: version(r["version"]), Value: lineage(r["value"])}
+	return Saved{
+		Term: uint64(num(r["term"])), Vote: name(num(r["vote"])), Version: version(r["version"]),
+		Value: lineage(r["value"]), Voters: names(r["voters"]),
+	}
 }
 
 func sameSaved(a, b Saved) bool {
-	return a.Term == b.Term && a.Vote == b.Vote && a.Version == b.Version && bytes.Equal(a.Value, b.Value)
+	return a.Term == b.Term && a.Vote == b.Vote && a.Version == b.Version && bytes.Equal(a.Value, b.Value) &&
+		slices.Equal(a.Voters, b.Voters)
 }
 
 func keys(s set) []string { return slices.Sorted(maps.Keys(s)) }
@@ -216,6 +224,8 @@ func differs(e *Elector, mv map[string]any) []string {
 	sg := singletons[mv["singleton"].(string)]
 	check("singleton", e.singleton == sg, e.singleton, sg)
 	check("resigning", e.resigning == mv["resigning"].(bool), e.resigning, mv["resigning"])
+	ch := version(mv["changed"])
+	check("changed", e.changed == ch, e.changed, ch)
 	vt := names(mv["voters"])
 	check("voters", slices.Equal(e.voters, vt), e.voters, vt)
 	sv := saved(mv["saved"])
@@ -250,15 +260,16 @@ func pick(st map[string]any, n string) any {
 
 func replay(t *testing.T, tr map[string]any) {
 	states := tr["states"].([]any)
-	first := voters(stateOf(rec(states[0])))
+	start := voters(stateOf(rec(states[0])))
 	var all []string
-	for i := range int64(len(first)) {
+	for i := range int64(len(start)) {
 		all = append(all, name(i))
 	}
+	first := names(start[0]["voters"]) // every node starts from the first voters
 	es := make([]*Elector, len(all))
 	store := make([]Saved, len(all))
 	for i, n := range all {
-		e, err := New(n, all, Saved{})
+		e, err := New(n, first, Saved{})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -290,8 +301,18 @@ func replay(t *testing.T, tr map[string]any) {
 			step(Exited{Term: es[v].term})
 		case "Resign":
 			step(Resign{})
+		case "ChangeVoters":
+			// mbtStep's set: the voter set with x put in or taken out.
+			x := name(num(pick(st, "x")))
+			vs := es[v].Voters()
+			if i := slices.Index(vs, x); i >= 0 {
+				vs = slices.Delete(vs, i, i+1)
+			} else {
+				vs = append(vs, x)
+			}
+			step(Change{Voters: vs})
 		case "Restart":
-			e, err := New(all[v], all, store[v])
+			e, err := New(all[v], first, store[v])
 			if err != nil {
 				t.Fatal(err)
 			}

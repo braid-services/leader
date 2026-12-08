@@ -35,29 +35,47 @@ var (
 	// campaigns again; or the node lost its quorum or saw a newer term
 	// first.
 	ErrNoSuccessor = errors.New("leader: stepped down before handing over")
-	// ErrNoLeader is Cluster.Call's error when no leader was found before
-	// its ctx ended.
+	// ErrNoLeader is the error of Cluster.Call, AddVoter and RemoveVoter
+	// when no leader was found before their ctx ended.
 	ErrNoLeader = errors.New("leader: no leader is known")
+	// ErrLastVoter is Cluster.RemoveVoter's answer for the only voter.
+	ErrLastVoter = errors.New("leader: the only voter cannot be removed")
 )
 
-// Cluster is an election: its name, and the nodes that vote in it. Every
-// voter runs an elector for it (Start); any node may call its singleton,
-// ask a voter what it believes, or have its own elector resign.
+// errUnsettled is the leader's answer to a change of the voters while no
+// majority holds a state of its term yet, or its last change: AddVoter and
+// RemoveVoter ask again.
+var errUnsettled = errors.New("leader: the last change of the voters, or the election, is not yet held by a majority")
+
+// Cluster is an election: its name, and the nodes that vote in it first.
+// The voter set is part of the state the leader replicates: AddVoter and
+// RemoveVoter change it, one node at a time, and each node's Store keeps
+// the set of the state it holds. To Start and Child, Voters is the set a
+// node starts from while its Store holds none: the first voters, the same on
+// every node that runs an elector, for as long as the cluster runs. A vote
+// request of a node that holds no state, from outside the receiver's set, is
+// dropped, as only a node started with other first voters sends one. To
+// Call, Status, AddVoter and RemoveVoter from a node that runs no elector,
+// Voters is where the search for the leader begins: it follows the newer
+// sets the answers hold, so one node of Voters must run an elector.
+//
+// Every voter runs an elector for it (Start), and so does a node about to be
+// added; any node may call its singleton, ask an elector what it believes,
+// or have its own elector resign.
 type Cluster struct {
 	Name   string
 	Voters []string
 }
 
 // ElectorName is the name a cluster's elector is registered under on every
-// voter.
+// node that runs one.
 func ElectorName(cluster string) string { return "leader/" + cluster }
 
 // Spec is a voter's part in an election, and what runs on the leader. S is
 // the singleton's state, which each checkpoint replicates: a message type,
 // such as *emptypb.Empty for none, or *anypb.Any for any.
 type Spec[S proto.Message] struct {
-	// Cluster names the election and its voters, this node among them.
-	// Required.
+	// Cluster names the election and its first voters. Required.
 	Cluster Cluster
 	// Store keeps this voter's term, vote and state across restarts.
 	// Required: File for production, Memory for tests.
@@ -130,22 +148,19 @@ func (s Spec[S]) withDefaults() (Spec[S], error) {
 
 // Start runs n's part in spec's election: a supervisor, whose opts these
 // are, of the elector and, while n leads, the singleton. It returns the
-// supervisor.
+// supervisor. A node outside the voter set its elector holds neither
+// campaigns nor counts toward a majority: it takes the state, and the set,
+// from the leader's heartbeats once AddVoter adds it.
 func Start[S proto.Message](n *proc.Node, spec Spec[S], opts ...proc.SpawnOption) (proc.PID, error) {
 	sup, err := spec.supervisor()
 	if err != nil {
 		return proc.PID{}, err
 	}
-	if self := n.ID().Name; !slices.Contains(spec.Cluster.Voters, self) {
-		return proc.PID{}, fmt.Errorf("leader: %s is not among the voters of %s", self, spec.Cluster.Name)
-	}
 	return actor.Supervise(n, sup, opts...)
 }
 
 // Child is Start for a supervisor of yours: a child, registered as name
-// unless name is empty, that runs its node's part in spec's election. The
-// supervisor's node must be among the voters: on another, the elector
-// fails to start, at each restart, until the supervisor gives up.
+// unless name is empty, that runs its node's part in spec's election.
 func Child[S proto.Message](name string, spec Spec[S], opts ...proc.SpawnOption) (actor.ChildSpec, error) {
 	sup, err := spec.supervisor()
 	if err != nil {
@@ -199,19 +214,22 @@ func (r Role) String() string {
 	return fmt.Sprintf("leader.Role(%d)", r)
 }
 
-// Info is what one voter's elector believes.
+// Info is what one node's elector believes.
 type Info struct {
-	Node string // the voter
+	Node string
 	Role Role
 	Term uint64
 	// Leader is the leader of Term, or empty while none is known.
 	Leader string
 	// Singleton is the singleton, on the leader, once it runs.
 	Singleton proc.PID
+	// Voters is the voter set of the state the node holds, sorted: the
+	// leader's is the newest.
+	Voters []string
 }
 
 func infoOf(node string, s *leaderv1.Status) Info {
-	i := Info{Node: node, Role: roleOf(s.GetRole()), Term: s.GetTerm(), Leader: s.GetLeader()}
+	i := Info{Node: node, Role: roleOf(s.GetRole()), Term: s.GetTerm(), Leader: s.GetLeader(), Voters: s.GetVoters()}
 	if s.GetSingleton() != nil {
 		i.Singleton = proc.PIDFromProto(s.GetSingleton())
 	}
@@ -229,7 +247,8 @@ func roleOf(r leaderv1.Role) Role {
 }
 
 // Status asks node's elector for c what it believes. from is who asks, a
-// *proc.Node or a *proc.Process from inside its handler; it need not vote.
+// *proc.Node or a *proc.Process from inside its handler; it need not run an
+// elector.
 func (c Cluster) Status(ctx context.Context, from proc.Caller, node string) (Info, error) {
 	s, err := c.elector(node).Call[*leaderv1.Status](ctx, from, &leaderv1.Inquire{})
 	if err != nil {
@@ -260,7 +279,7 @@ func (c Cluster) Resign(ctx context.Context, n *proc.Node) error {
 // Call calls the process registered as name on whichever node leads c,
 // the singleton or a process of its own, with req, and returns its answer,
 // typed as R. from is who calls, a *proc.Node or a *proc.Process from
-// inside its handler; it need not vote.
+// inside its handler; it need not run an elector.
 //
 // Leadership moves, and Call follows it: it calls a node only once that
 // node's elector says it leads, its singleton runs, and a process is
@@ -321,48 +340,145 @@ func (c Cluster) leader(ctx context.Context, from proc.Caller, name string) (str
 }
 
 // believed is the leader the voters know of: the one from's own elector
-// follows, when from's node votes and heard from it; otherwise the leader
-// known to the voter with the newest term, once a majority has answered.
-// Of two majorities one voter is in both, so a leader of a newer term than
-// every answer is none that a majority elected before the question.
+// follows, when from's node runs one and heard from it; otherwise the
+// leader known to the voter with the newest term, once a majority of a
+// voter set has answered. The set asked is from's elector's, or c.Voters;
+// then, while an answer holds a newer state of another set, that set.
 func (c Cluster) believed(ctx context.Context, from proc.Caller) (string, error) {
-	if self := nodeOf(from).ID().Name; slices.Contains(c.Voters, self) {
-		if i, err := c.Status(ctx, from, self); err == nil && i.Leader != "" {
+	asked := c.Voters
+	if i, err := c.Status(ctx, from, nodeOf(from).ID().Name); err == nil {
+		if i.Leader != "" {
 			return i.Leader, nil
 		}
+		asked = i.Voters
 	}
+	var seen core.Version
+	for {
+		l, voters, version, err := c.poll(ctx, from, asked)
+		if l != "" || !version.Newer(seen) || slices.Equal(voters, asked) {
+			return l, err
+		}
+		seen, asked = version, voters
+	}
+}
+
+// poll asks the electors of voters what they believe until a majority has
+// answered. It returns the leader known to the one with the newest term,
+// "" if fewer answered, and the newest state's voter set and version among
+// the answers.
+func (c Cluster) poll(ctx context.Context, from proc.Caller, voters []string) (string, []string, core.Version, error) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	type answer struct {
-		info Info
-		err  error
+		s   *leaderv1.Status
+		err error
 	}
-	answers := make(chan answer, len(c.Voters))
+	answers := make(chan answer, len(voters))
 	var wg sync.WaitGroup
-	for _, v := range c.Voters {
+	for _, v := range voters {
 		wg.Go(func() {
-			i, err := c.Status(ctx, from, v)
-			answers <- answer{i, err}
+			s, err := c.elector(v).Call[*leaderv1.Status](ctx, from, &leaderv1.Inquire{})
+			answers <- answer{s, err}
 		})
 	}
 	go func() { wg.Wait(); close(answers) }()
 	var best Info
+	var newest []string
+	var version core.Version
 	var errs []error
-	n := 0
+	n, majority := 0, len(voters)/2+1
 	for a := range answers {
 		if a.err != nil {
 			errs = append(errs, a.err)
-		} else if n++; newer(a.info, best) {
-			best = a.info
+			continue
 		}
-		if n >= len(c.Voters)/2+1 {
+		n++
+		if i := infoOf("", a.s); newer(i, best) {
+			best = i
+		}
+		if v := versionOf(a.s.GetVersion()); newest == nil || v.Newer(version) {
+			newest, version = a.s.GetVoters(), v
+		}
+		if n >= majority {
 			break
 		}
 	}
-	if n < len(c.Voters)/2+1 {
-		return "", errors.Join(errs...)
+	if n < majority {
+		return "", newest, version, errors.Join(errs...)
 	}
-	return best.Leader, nil
+	return best.Leader, newest, version, nil
+}
+
+// AddVoter has c's leader add node to the voter set, and returns once a
+// majority of the new set holds the change: from then on node counts toward
+// every majority, and it campaigns once it holds the change. node must run its elector for c first
+// (Start), which takes the state with the change; AddVoter returns the
+// error of asking it (Status) if it runs none. A node already a voter is
+// not added again: AddVoter returns once a majority holds the leader's
+// state.
+//
+// The set changes one node at a time: while the last change, or the
+// leader's election, is not yet held by a majority, the leader refuses the
+// next, and AddVoter asks again. It follows leadership as Call does, until
+// ctx ends; the error is then ErrNoLeader if no leader was found, joined
+// with the last error met, and with ctx's cause.
+func (c Cluster) AddVoter(ctx context.Context, from proc.Caller, node string) error {
+	if _, err := c.Status(ctx, from, node); err != nil {
+		return err
+	}
+	return c.change(ctx, from, &leaderv1.Change{Node: node})
+}
+
+// RemoveVoter has c's leader remove node from the voter set, and returns
+// once a majority of the new set holds the change: from then on node counts
+// toward no majority. A leader asked to remove itself resigns: the next
+// leader removes it. ErrLastVoter is the answer for the only voter. A node
+// not a voter is not removed again. Otherwise it is AddVoter's opposite.
+//
+// The leader sends a removed node nothing more: stop its elector. Until
+// then it campaigns, unheard while the voters hear their leader, and never
+// elected, since a majority of the new set holds a newer state.
+func (c Cluster) RemoveVoter(ctx context.Context, from proc.Caller, node string) error {
+	return c.change(ctx, from, &leaderv1.Change{Node: node, Remove: true})
+}
+
+// change asks c's leader for ch until it is made: a change already made is
+// not made again, so asking again is safe.
+func (c Cluster) change(ctx context.Context, from proc.Caller, ch *leaderv1.Change) error {
+	if ch.GetNode() == "" {
+		return errors.New("leader: no node to add or remove")
+	}
+	wait := 10 * time.Millisecond
+	for {
+		l, err := c.believed(ctx, from)
+		if l != "" {
+			if _, err = c.elector(l).Call[*leaderv1.Changed](ctx, from, ch); err == nil || !retry(err) {
+				return err
+			}
+		}
+		t := time.NewTimer(wait)
+		select {
+		case <-ctx.Done():
+			t.Stop()
+			if l == "" {
+				err = errors.Join(ErrNoLeader, err)
+			}
+			return errors.Join(err, context.Cause(ctx))
+		case <-t.C:
+		}
+		wait = min(2*wait, 500*time.Millisecond)
+	}
+}
+
+// retry reports whether a change that failed with err may be asked again:
+// the leader moved, was not settled, or did not answer. Any other answer is
+// final.
+func retry(err error) bool {
+	if errors.Is(err, ErrNotLeader) || errors.Is(err, errUnsettled) {
+		return true
+	}
+	_, answered := errors.AsType[*proc.RemoteError](err)
+	return !answered && !errors.Is(err, ErrLastVoter)
 }
 
 // newer reports whether a voter's answer a tells of a later leader than b:

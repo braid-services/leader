@@ -19,15 +19,16 @@
 The core (`internal/core`) is Raft's election without the log, for one
 voter: terms, one vote per term, pre-votes, leases, the leader's quorum
 check, the state the leader stamps with its term and replicates with its
-heartbeats, the singleton, its checkpoints, `Resign` and the hand-over. It
+heartbeats, the voter set in that state, the singleton, its checkpoints,
+`Resign` and the hand-over. It
 reads no clock, does no I/O and starts no goroutine; a step depends on the
 elector's state and the input alone. That is what lets the model's traces
 drive it step by step (`TestConformance`), and what keeps every decision of
 the election in one place, checked against the model.
 
 The shell, the elector process on proc (`elector.go`), turns peers'
-messages, timers, the singleton's checkpoints and exit, and `Resign` into
-inputs, and carries out the effects. It decides nothing the model covers:
+messages, timers, the singleton's checkpoints and exit, `Resign` and
+`Change` into inputs, and carries out the effects. It decides nothing the model covers:
 only when timers fire, which the model leaves free.
 
 grpcproc v0.17.0's leader built its roles on a state-machine library, and
@@ -48,8 +49,9 @@ transition.
 3. `Start` and `Stop`: the singleton. A singleton that exited by itself is
    not told to stop. A `Start` waits while the node's last singleton has not
    exited, and a `Stop` drops a `Start` that waits.
-4. `Commit`, `Checkpointed`, `NotLeader`, `Demoted`: answers to the
-   singleton's checkpoints and to `Resign`.
+4. `Commit`, `Checkpointed`, `Changed`, `Unsettled`, `Invalid`,
+   `NotLeader`, `Demoted`: answers to the singleton's checkpoints, to
+   `Change` and to `Resign`.
 5. `ResetElection`, `HandOver`, `Backoff`: timers.
 
 The effects' byte slices are the elector's: the shell reads them and
@@ -81,7 +83,10 @@ stops the singleton with it, and the supervisor starts the elector again
 from what the Store holds.
 
 The elector sends to each peer through a relay, a process of its own,
-linked to it, which also monitors the peer's elector. A send, or a monitor,
+linked to it, which also monitors the peer's elector: one for each voter
+from the start, and one for any other peer on the first send to it. A
+relay lives as long as its elector, since its exit would end the elector
+it is linked to: one for each node the elector ever sent to. A send, or a monitor,
 that waits for a dial to a node that does not answer holds that relay, for
 proc's `DialTimeout`, and never the elector and its heartbeats. A relay's
 monitor that fires for an elector that exited (its node stopped, or it
@@ -113,28 +118,77 @@ next once it has, so that one term's never runs beside the last's on a
 node, and a singleton's name is free when it starts.
 
 A `PeerDown` counts only from the relay of the peer it names; a
-`Checkpoint` only from the elector's own node, where every `Lease` is; and
-a `Resign` only from its own node, as `Cluster.Resign` sends it. A `Peer`
+`Checkpoint` only from the elector's own node, where every `Lease` is; a
+`Resign` only from its own node, as `Cluster.Resign` sends it; and a
+`Change` from any. A heartbeat of an elector older than voter sets
+carries none: the receiver keeps its own. A `Peer`
 of a kind this version does not know is dropped, and a call of a message
 the elector answers no call of fails at once.
 
-## Fixed voters
+## The voter set
 
-The voters are a fixed set, named in `Cluster.Voters`, the same on every
-voter. Raft's safety rests on any two majorities sharing a voter, which
-holds only when they are majorities of one set. v0.17.0 elected among the
-nodes each one saw (proc's view of the cluster, a minimum size, and
-ghosts of nodes gone), and by its own README two nodes whose views
-differed could each count a majority and elect two leaders in a term.
+Raft's safety rests on any two majorities sharing a voter. v0.17.0
+elected among the nodes each one saw (proc's view of the cluster, a
+minimum size, and ghosts of nodes gone), and by its own README two nodes
+whose views differed could each count a majority and elect two leaders in
+a term. Here the voter set is part of the state the leader replicates, and
+changes as Raft's single-server change does: one voter at a time, each
+change held by a majority before the next, so that any majority of one set
+shares a voter with any majority of the next.
 
-So changing `Voters` means stopping every voter first. A cluster whose
-nodes come and go keeps a fixed set of voters, which keep their names and
-their Stores, as a Kubernetes StatefulSet's pods do, and runs the rest of
-the application on nodes that do not vote and reach the singleton with
-`Call`. Changing the set while it runs comes as Raft does it: the set in
-the replicated state, changed one voter at a time, each change agreed by a
-majority before the next. It is modelled first, as Raft's own single-server
-change had a bug found after it was published.
+- The leader's change stamps the set with the state's next version, and
+  sends it with the state at once. Each node uses the set of the newest
+  state it holds, committed or not, and its Store keeps the set with the
+  state. `Cluster.Voters` is the set a node starts from while its Store
+  holds none: the first voters, the same on every node for as long as the
+  cluster runs. The model has every node start from them.
+- The leader changes the set only once a majority holds a state of its
+  own term, and its last change (`settled`). The first condition is the
+  fix of a bug of Raft's single-server change, found after it was
+  published (Ongaro, raft-dev, 2015): a new leader could change a set that
+  differs from one still in use by a change of an earlier term, and leave
+  two sets two voters apart. The model's `changeBeforeTermCommit` replays
+  it (`spec/README.md`).
+- The leader never removes itself. `RemoveVoter` of the leader has it
+  resign, and the next leader removes it.
+- Only the voters of the set a node holds count: it counts replies and
+  acks from them alone, and drops acks from a voter a change removed. It
+  takes requests and heartbeats from any node, so that a node just added
+  hears its leader before every voter holds the set that has it. A node
+  outside the set of the state it holds never campaigns, and takes no
+  `TimeoutNow`.
+- Taking requests from any node opens the cluster to one started with
+  other first voters, which a voter of the fixed set ignored: on a fresh
+  cluster, a voter would grant it a vote, and take its state and set. The
+  shell drops a vote request, or a pre-vote's, from outside the
+  receiver's set by a node that holds no state (`outsider`). With the same
+  first voters, it drops none the core would grant: a node a change added
+  holds the state that added it, and a voter whose set lacks the node
+  holds a newer state than it. Two such nodes that elect one of themselves
+  among their own set are a second cluster of the same name, which the
+  first one's voters would follow; nothing guards against that. The drop
+  is the shell's, as its drop of a kind it does not know is, and outside
+  the model, where every node starts from one set: there it would drop
+  only pre-votes of a removed node that never held a state, which the core
+  refuses, and which change nothing.
+- The shell turns `AddVoter` and `RemoveVoter` into the core's inputs:
+  `Change` with the leader's set and the node put in or taken out,
+  `Resign` for the leader's own removal, or none for a change already
+  made, which it answers once its version is committed.
+- A node to be added runs its elector first. Outside the set, it hears
+  from no leader: the leader sends only to its voters. The heartbeat that
+  carries the change carries the state, and the new set's majority counts
+  the node from then on, so `AddVoter` first asks the node's elector, and
+  fails if it runs none.
+- A removed node hears nothing more: the change goes only to the new set.
+  It campaigns once its timer fires, unheard while the voters hear their
+  leader, and never elected, since a majority of the new set holds a newer
+  state than it does. Stop it.
+- `AddVoter` and `RemoveVoter` ask the leader's elector, which answers once
+  a majority of the new set holds the change. While the leader is not
+  settled, it refuses, and they ask again. A change already made is
+  answered once a majority holds the leader's state, so asking again after
+  an answer was lost is safe.
 
 ## Time
 
@@ -168,8 +222,7 @@ and to how long two singletons overlap.
 
 ## What the model leaves out
 
-`spec/README.md` lists it: changes to the voter set, time, the shell, the
-state's bytes (a lineage of versions stands for them), and liveness. So
+`spec/README.md` lists it: time, the shell, the state's bytes (a lineage of versions stands for them), and liveness. So
 the shell's work is tested, not modelled: relays, monitors, the
 supervisor, the singleton's start and stop, the Store's writes, and
 `Call`'s search for the leader. `FuzzCluster` runs them, with the core,

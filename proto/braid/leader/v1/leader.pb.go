@@ -210,7 +210,10 @@ type Peer struct {
 	HasState bool     `protobuf:"varint,5,opt,name=has_state,json=hasState,proto3" json:"has_state,omitempty"`
 	Version  *Version `protobuf:"bytes,6,opt,name=version,proto3" json:"version,omitempty"`
 	// The singleton's state, marshalled.
-	Value         []byte `protobuf:"bytes,7,opt,name=value,proto3" json:"value,omitempty"`
+	Value []byte `protobuf:"bytes,7,opt,name=value,proto3" json:"value,omitempty"`
+	// The state's voter set, sorted. A heartbeat of an elector older than
+	// the field carries none: its receiver keeps its own.
+	Voters        []string `protobuf:"bytes,8,rep,name=voters,proto3" json:"voters,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -294,15 +297,25 @@ func (x *Peer) GetValue() []byte {
 	return nil
 }
 
+func (x *Peer) GetVoters() []string {
+	if x != nil {
+		return x.Voters
+	}
+	return nil
+}
+
 // Saved is what a Store holds: an elector's term, its vote in it, and the
 // state it holds.
 type Saved struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	Term  uint64                 `protobuf:"varint,1,opt,name=term,proto3" json:"term,omitempty"`
 	// The node voted for, or empty.
-	Vote          string   `protobuf:"bytes,2,opt,name=vote,proto3" json:"vote,omitempty"`
-	Version       *Version `protobuf:"bytes,3,opt,name=version,proto3" json:"version,omitempty"`
-	Value         []byte   `protobuf:"bytes,4,opt,name=value,proto3" json:"value,omitempty"`
+	Vote    string   `protobuf:"bytes,2,opt,name=vote,proto3" json:"vote,omitempty"`
+	Version *Version `protobuf:"bytes,3,opt,name=version,proto3" json:"version,omitempty"`
+	Value   []byte   `protobuf:"bytes,4,opt,name=value,proto3" json:"value,omitempty"`
+	// The state's voter set, sorted; none in a Store that never held one,
+	// which starts from the cluster's first voters.
+	Voters        []string `protobuf:"bytes,5,rep,name=voters,proto3" json:"voters,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -361,6 +374,13 @@ func (x *Saved) GetVersion() *Version {
 func (x *Saved) GetValue() []byte {
 	if x != nil {
 		return x.Value
+	}
+	return nil
+}
+
+func (x *Saved) GetVoters() []string {
+	if x != nil {
+		return x.Voters
 	}
 	return nil
 }
@@ -539,6 +559,113 @@ func (*Resigned) Descriptor() ([]byte, []int) {
 	return file_braid_leader_v1_leader_proto_rawDescGZIP(), []int{6}
 }
 
+// Change asks the leader to add node to the voter set, or to remove it.
+// Answered with Changed once a majority of the new set holds it.
+type Change struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Node          string                 `protobuf:"bytes,1,opt,name=node,proto3" json:"node,omitempty"`
+	Remove        bool                   `protobuf:"varint,2,opt,name=remove,proto3" json:"remove,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *Change) Reset() {
+	*x = Change{}
+	mi := &file_braid_leader_v1_leader_proto_msgTypes[7]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *Change) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*Change) ProtoMessage() {}
+
+func (x *Change) ProtoReflect() protoreflect.Message {
+	mi := &file_braid_leader_v1_leader_proto_msgTypes[7]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use Change.ProtoReflect.Descriptor instead.
+func (*Change) Descriptor() ([]byte, []int) {
+	return file_braid_leader_v1_leader_proto_rawDescGZIP(), []int{7}
+}
+
+func (x *Change) GetNode() string {
+	if x != nil {
+		return x.Node
+	}
+	return ""
+}
+
+func (x *Change) GetRemove() bool {
+	if x != nil {
+		return x.Remove
+	}
+	return false
+}
+
+// Changed answers Change: the version that holds the voter set, and the set.
+type Changed struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Version       *Version               `protobuf:"bytes,1,opt,name=version,proto3" json:"version,omitempty"`
+	Voters        []string               `protobuf:"bytes,2,rep,name=voters,proto3" json:"voters,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *Changed) Reset() {
+	*x = Changed{}
+	mi := &file_braid_leader_v1_leader_proto_msgTypes[8]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *Changed) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*Changed) ProtoMessage() {}
+
+func (x *Changed) ProtoReflect() protoreflect.Message {
+	mi := &file_braid_leader_v1_leader_proto_msgTypes[8]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use Changed.ProtoReflect.Descriptor instead.
+func (*Changed) Descriptor() ([]byte, []int) {
+	return file_braid_leader_v1_leader_proto_rawDescGZIP(), []int{8}
+}
+
+func (x *Changed) GetVersion() *Version {
+	if x != nil {
+		return x.Version
+	}
+	return nil
+}
+
+func (x *Changed) GetVoters() []string {
+	if x != nil {
+		return x.Voters
+	}
+	return nil
+}
+
 // Inquire asks an elector what it believes. Answered with Status.
 type Inquire struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
@@ -550,7 +677,7 @@ type Inquire struct {
 
 func (x *Inquire) Reset() {
 	*x = Inquire{}
-	mi := &file_braid_leader_v1_leader_proto_msgTypes[7]
+	mi := &file_braid_leader_v1_leader_proto_msgTypes[9]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -562,7 +689,7 @@ func (x *Inquire) String() string {
 func (*Inquire) ProtoMessage() {}
 
 func (x *Inquire) ProtoReflect() protoreflect.Message {
-	mi := &file_braid_leader_v1_leader_proto_msgTypes[7]
+	mi := &file_braid_leader_v1_leader_proto_msgTypes[9]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -575,7 +702,7 @@ func (x *Inquire) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Inquire.ProtoReflect.Descriptor instead.
 func (*Inquire) Descriptor() ([]byte, []int) {
-	return file_braid_leader_v1_leader_proto_rawDescGZIP(), []int{7}
+	return file_braid_leader_v1_leader_proto_rawDescGZIP(), []int{9}
 }
 
 func (x *Inquire) GetName() string {
@@ -591,7 +718,8 @@ type Status struct {
 	Role  Role                   `protobuf:"varint,1,opt,name=role,proto3,enum=braid.leader.v1.Role" json:"role,omitempty"`
 	Term  uint64                 `protobuf:"varint,2,opt,name=term,proto3" json:"term,omitempty"`
 	// The leader's node, or empty while none is known.
-	Leader string   `protobuf:"bytes,3,opt,name=leader,proto3" json:"leader,omitempty"`
+	Leader string `protobuf:"bytes,3,opt,name=leader,proto3" json:"leader,omitempty"`
+	// The voter set of the state this elector holds, sorted.
 	Voters []string `protobuf:"bytes,4,rep,name=voters,proto3" json:"voters,omitempty"`
 	// The singleton, on the leader, once it runs.
 	Singleton *v1.PID `protobuf:"bytes,5,opt,name=singleton,proto3" json:"singleton,omitempty"`
@@ -605,7 +733,7 @@ type Status struct {
 
 func (x *Status) Reset() {
 	*x = Status{}
-	mi := &file_braid_leader_v1_leader_proto_msgTypes[8]
+	mi := &file_braid_leader_v1_leader_proto_msgTypes[10]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -617,7 +745,7 @@ func (x *Status) String() string {
 func (*Status) ProtoMessage() {}
 
 func (x *Status) ProtoReflect() protoreflect.Message {
-	mi := &file_braid_leader_v1_leader_proto_msgTypes[8]
+	mi := &file_braid_leader_v1_leader_proto_msgTypes[10]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -630,7 +758,7 @@ func (x *Status) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Status.ProtoReflect.Descriptor instead.
 func (*Status) Descriptor() ([]byte, []int) {
-	return file_braid_leader_v1_leader_proto_rawDescGZIP(), []int{8}
+	return file_braid_leader_v1_leader_proto_rawDescGZIP(), []int{10}
 }
 
 func (x *Status) GetRole() Role {
@@ -694,7 +822,7 @@ type PeerDown struct {
 
 func (x *PeerDown) Reset() {
 	*x = PeerDown{}
-	mi := &file_braid_leader_v1_leader_proto_msgTypes[9]
+	mi := &file_braid_leader_v1_leader_proto_msgTypes[11]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -706,7 +834,7 @@ func (x *PeerDown) String() string {
 func (*PeerDown) ProtoMessage() {}
 
 func (x *PeerDown) ProtoReflect() protoreflect.Message {
-	mi := &file_braid_leader_v1_leader_proto_msgTypes[9]
+	mi := &file_braid_leader_v1_leader_proto_msgTypes[11]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -719,7 +847,7 @@ func (x *PeerDown) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PeerDown.ProtoReflect.Descriptor instead.
 func (*PeerDown) Descriptor() ([]byte, []int) {
-	return file_braid_leader_v1_leader_proto_rawDescGZIP(), []int{9}
+	return file_braid_leader_v1_leader_proto_rawDescGZIP(), []int{11}
 }
 
 func (x *PeerDown) GetNode() string {
@@ -745,7 +873,7 @@ type Watch struct {
 
 func (x *Watch) Reset() {
 	*x = Watch{}
-	mi := &file_braid_leader_v1_leader_proto_msgTypes[10]
+	mi := &file_braid_leader_v1_leader_proto_msgTypes[12]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -757,7 +885,7 @@ func (x *Watch) String() string {
 func (*Watch) ProtoMessage() {}
 
 func (x *Watch) ProtoReflect() protoreflect.Message {
-	mi := &file_braid_leader_v1_leader_proto_msgTypes[10]
+	mi := &file_braid_leader_v1_leader_proto_msgTypes[12]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -770,7 +898,7 @@ func (x *Watch) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Watch.ProtoReflect.Descriptor instead.
 func (*Watch) Descriptor() ([]byte, []int) {
-	return file_braid_leader_v1_leader_proto_rawDescGZIP(), []int{10}
+	return file_braid_leader_v1_leader_proto_rawDescGZIP(), []int{12}
 }
 
 var File_braid_leader_v1_leader_proto protoreflect.FileDescriptor
@@ -780,7 +908,7 @@ const file_braid_leader_v1_leader_proto_rawDesc = "" +
 	"\x1cbraid/leader/v1/leader.proto\x12\x0fbraid.leader.v1\x1a\x18braid/proc/v1/proc.proto\"/\n" +
 	"\aVersion\x12\x12\n" +
 	"\x04term\x18\x01 \x01(\x04R\x04term\x12\x10\n" +
-	"\x03seq\x18\x02 \x01(\x04R\x03seq\"\xe2\x01\n" +
+	"\x03seq\x18\x02 \x01(\x04R\x03seq\"\xfa\x01\n" +
 	"\x04Peer\x12)\n" +
 	"\x04kind\x18\x01 \x01(\x0e2\x15.braid.leader.v1.KindR\x04kind\x12\x12\n" +
 	"\x04term\x18\x02 \x01(\x04R\x04term\x12\x18\n" +
@@ -788,12 +916,14 @@ const file_braid_leader_v1_leader_proto_rawDesc = "" +
 	"\btransfer\x18\x04 \x01(\bR\btransfer\x12\x1b\n" +
 	"\thas_state\x18\x05 \x01(\bR\bhasState\x122\n" +
 	"\aversion\x18\x06 \x01(\v2\x18.braid.leader.v1.VersionR\aversion\x12\x14\n" +
-	"\x05value\x18\a \x01(\fR\x05value\"y\n" +
+	"\x05value\x18\a \x01(\fR\x05value\x12\x16\n" +
+	"\x06voters\x18\b \x03(\tR\x06voters\"\x91\x01\n" +
 	"\x05Saved\x12\x12\n" +
 	"\x04term\x18\x01 \x01(\x04R\x04term\x12\x12\n" +
 	"\x04vote\x18\x02 \x01(\tR\x04vote\x122\n" +
 	"\aversion\x18\x03 \x01(\v2\x18.braid.leader.v1.VersionR\aversion\x12\x14\n" +
-	"\x05value\x18\x04 \x01(\fR\x05value\"6\n" +
+	"\x05value\x18\x04 \x01(\fR\x05value\x12\x16\n" +
+	"\x06voters\x18\x05 \x03(\tR\x06voters\"6\n" +
 	"\n" +
 	"Checkpoint\x12\x12\n" +
 	"\x04term\x18\x01 \x01(\x04R\x04term\x12\x14\n" +
@@ -802,7 +932,13 @@ const file_braid_leader_v1_leader_proto_rawDesc = "" +
 	"\aversion\x18\x01 \x01(\v2\x18.braid.leader.v1.VersionR\aversion\"\b\n" +
 	"\x06Resign\"\n" +
 	"\n" +
-	"\bResigned\"\x1d\n" +
+	"\bResigned\"4\n" +
+	"\x06Change\x12\x12\n" +
+	"\x04node\x18\x01 \x01(\tR\x04node\x12\x16\n" +
+	"\x06remove\x18\x02 \x01(\bR\x06remove\"U\n" +
+	"\aChanged\x122\n" +
+	"\aversion\x18\x01 \x01(\v2\x18.braid.leader.v1.VersionR\aversion\x12\x16\n" +
+	"\x06voters\x18\x02 \x03(\tR\x06voters\"\x1d\n" +
 	"\aInquire\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\"\xfd\x01\n" +
 	"\x06Status\x12)\n" +
@@ -847,7 +983,7 @@ func file_braid_leader_v1_leader_proto_rawDescGZIP() []byte {
 }
 
 var file_braid_leader_v1_leader_proto_enumTypes = make([]protoimpl.EnumInfo, 2)
-var file_braid_leader_v1_leader_proto_msgTypes = make([]protoimpl.MessageInfo, 11)
+var file_braid_leader_v1_leader_proto_msgTypes = make([]protoimpl.MessageInfo, 13)
 var file_braid_leader_v1_leader_proto_goTypes = []any{
 	(Kind)(0),            // 0: braid.leader.v1.Kind
 	(Role)(0),            // 1: braid.leader.v1.Role
@@ -858,25 +994,28 @@ var file_braid_leader_v1_leader_proto_goTypes = []any{
 	(*Checkpointed)(nil), // 6: braid.leader.v1.Checkpointed
 	(*Resign)(nil),       // 7: braid.leader.v1.Resign
 	(*Resigned)(nil),     // 8: braid.leader.v1.Resigned
-	(*Inquire)(nil),      // 9: braid.leader.v1.Inquire
-	(*Status)(nil),       // 10: braid.leader.v1.Status
-	(*PeerDown)(nil),     // 11: braid.leader.v1.PeerDown
-	(*Watch)(nil),        // 12: braid.leader.v1.Watch
-	(*v1.PID)(nil),       // 13: braid.proc.v1.PID
+	(*Change)(nil),       // 9: braid.leader.v1.Change
+	(*Changed)(nil),      // 10: braid.leader.v1.Changed
+	(*Inquire)(nil),      // 11: braid.leader.v1.Inquire
+	(*Status)(nil),       // 12: braid.leader.v1.Status
+	(*PeerDown)(nil),     // 13: braid.leader.v1.PeerDown
+	(*Watch)(nil),        // 14: braid.leader.v1.Watch
+	(*v1.PID)(nil),       // 15: braid.proc.v1.PID
 }
 var file_braid_leader_v1_leader_proto_depIdxs = []int32{
 	0,  // 0: braid.leader.v1.Peer.kind:type_name -> braid.leader.v1.Kind
 	2,  // 1: braid.leader.v1.Peer.version:type_name -> braid.leader.v1.Version
 	2,  // 2: braid.leader.v1.Saved.version:type_name -> braid.leader.v1.Version
 	2,  // 3: braid.leader.v1.Checkpointed.version:type_name -> braid.leader.v1.Version
-	1,  // 4: braid.leader.v1.Status.role:type_name -> braid.leader.v1.Role
-	13, // 5: braid.leader.v1.Status.singleton:type_name -> braid.proc.v1.PID
-	2,  // 6: braid.leader.v1.Status.version:type_name -> braid.leader.v1.Version
-	7,  // [7:7] is the sub-list for method output_type
-	7,  // [7:7] is the sub-list for method input_type
-	7,  // [7:7] is the sub-list for extension type_name
-	7,  // [7:7] is the sub-list for extension extendee
-	0,  // [0:7] is the sub-list for field type_name
+	2,  // 4: braid.leader.v1.Changed.version:type_name -> braid.leader.v1.Version
+	1,  // 5: braid.leader.v1.Status.role:type_name -> braid.leader.v1.Role
+	15, // 6: braid.leader.v1.Status.singleton:type_name -> braid.proc.v1.PID
+	2,  // 7: braid.leader.v1.Status.version:type_name -> braid.leader.v1.Version
+	8,  // [8:8] is the sub-list for method output_type
+	8,  // [8:8] is the sub-list for method input_type
+	8,  // [8:8] is the sub-list for extension type_name
+	8,  // [8:8] is the sub-list for extension extendee
+	0,  // [0:8] is the sub-list for field type_name
 }
 
 func init() { file_braid_leader_v1_leader_proto_init() }
@@ -890,7 +1029,7 @@ func file_braid_leader_v1_leader_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_braid_leader_v1_leader_proto_rawDesc), len(file_braid_leader_v1_leader_proto_rawDesc)),
 			NumEnums:      2,
-			NumMessages:   11,
+			NumMessages:   13,
 			NumExtensions: 0,
 			NumServices:   0,
 		},
