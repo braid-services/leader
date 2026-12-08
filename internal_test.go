@@ -203,7 +203,7 @@ type idle struct {
 	actor.CallsOnly[*emptypb.Empty]
 }
 
-func (idle) HandleCall(*proc.Process[*emptypb.Empty], proc.Msg[*emptypb.Empty]) (proto.Message, error) {
+func (idle) HandleCall(context.Context, *emptypb.Empty) (proto.Message, error) {
 	return &emptypb.Empty{}, nil
 }
 

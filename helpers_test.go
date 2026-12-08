@@ -37,29 +37,29 @@ type counter struct {
 	n     int64
 }
 
-func (c *counter) Init(*proc.Process[state]) error {
+func (c *counter) Init(context.Context) error {
 	time.Sleep(c.w.initDelay)
 	c.w.record("%s start %d", c.node, c.lease.Term())
 	return nil
 }
 
-func (c *counter) HandleCall(p *proc.Process[state], m proc.Msg[state]) (proto.Message, error) {
-	switch d := m.Body.GetValue(); {
+func (c *counter) HandleCall(ctx context.Context, msg state) (proto.Message, error) {
+	switch d := msg.GetValue(); {
 	case d == hold:
 		return nil, actor.ErrNoReply
 	case d < 0:
 		return nil, errFailed
 	case d > 0:
 		c.n += d
-		if err := c.lease.Checkpoint(p.Context(), wrapperspb.Int64(c.n)); err != nil {
+		if err := c.lease.Checkpoint(ctx, wrapperspb.Int64(c.n)); err != nil {
 			return nil, err
 		}
 	}
 	return wrapperspb.Int64(c.n), nil
 }
 
-func (c *counter) HandleMessage(_ *proc.Process[state], m proc.Msg[state]) error {
-	d := m.Body.GetValue()
+func (c *counter) HandleMessage(_ context.Context, msg state) error {
+	d := msg.GetValue()
 	if d < 0 {
 		return errFailed
 	}
@@ -69,7 +69,7 @@ func (c *counter) HandleMessage(_ *proc.Process[state], m proc.Msg[state]) error
 
 // Terminate checkpoints the world's last word, if it has one; demoted, it
 // takes the world's termDelay first.
-func (c *counter) Terminate(_ *proc.Process[state], err error) {
+func (c *counter) Terminate(_ context.Context, err error) {
 	reason := "normal"
 	if ee, ok := errors.AsType[*proc.ExitError](err); ok {
 		reason = ee.Reason

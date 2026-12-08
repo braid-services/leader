@@ -365,10 +365,10 @@ type fuzzCounter struct {
 	n     int64 // the count
 }
 
-func (c *fuzzCounter) HandleCall(p *proc.Process[*wrapperspb.Int64Value], m proc.Msg[*wrapperspb.Int64Value]) (proto.Message, error) {
-	c.n += m.Body.GetValue()
+func (c *fuzzCounter) HandleCall(ctx context.Context, d *wrapperspb.Int64Value) (proto.Message, error) {
+	c.n += d.GetValue()
 	s := stamp(c.lease.Term(), c.n)
-	if err := c.lease.Checkpoint(p.Context(), wrapperspb.Int64(s)); err != nil {
+	if err := c.lease.Checkpoint(ctx, wrapperspb.Int64(s)); err != nil {
 		return nil, err
 	}
 	c.w.mu.Lock()
@@ -377,8 +377,8 @@ func (c *fuzzCounter) HandleCall(p *proc.Process[*wrapperspb.Int64Value], m proc
 	return wrapperspb.Int64(c.n), nil
 }
 
-func (c *fuzzCounter) HandleMessage(_ *proc.Process[*wrapperspb.Int64Value], m proc.Msg[*wrapperspb.Int64Value]) error {
-	if m.Body.GetValue() < 0 {
+func (c *fuzzCounter) HandleMessage(_ context.Context, d *wrapperspb.Int64Value) error {
+	if d.GetValue() < 0 {
 		return errors.New("counter: crashed")
 	}
 	c.n++

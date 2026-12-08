@@ -51,9 +51,9 @@ type Adder struct {
 	total int64
 }
 
-func (a *Adder) HandleCall(p *proc.Process[*wrapperspb.Int64Value], m proc.Msg[*wrapperspb.Int64Value]) (proto.Message, error) {
-	a.total += m.Body.GetValue()
-	if err := a.lease.Checkpoint(p.Context(), wrapperspb.Int64(a.total)); err != nil {
+func (a *Adder) HandleCall(ctx context.Context, n *wrapperspb.Int64Value) (proto.Message, error) {
+	a.total += n.GetValue()
+	if err := a.lease.Checkpoint(ctx, wrapperspb.Int64(a.total)); err != nil {
 		return nil, err
 	}
 	return wrapperspb.Int64(a.total), nil
@@ -62,7 +62,7 @@ func (a *Adder) HandleCall(p *proc.Process[*wrapperspb.Int64Value], m proc.Msg[*
 func main() {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	node, err := proc.NewNode(proc.Config{Name: "a", Resolver: proc.StaticResolver{}, Admit: proc.AdmitAll})
+	node, err := proc.NewNode(proc.Config{Name: "a"})
 	if err != nil {
 		log.Fatal(err)
 	}

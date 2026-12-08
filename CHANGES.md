@@ -6,6 +6,18 @@ whether voters of the last release and the new one can share an election;
 a change to what a `Store` holds says whether the new release loads what
 the last one saved.
 
+## Unreleased
+
+For braid.services/actor v0.3.0, whose handlers take a context and the
+message, and proc v0.3.0. leader's API, `braid.leader.v1` and what a
+`Store` holds are unchanged.
+
+- **Breaking:** requires actor v0.3.0. A singleton's handler moves as
+  [actor's notes](https://github.com/braid-services/actor/blob/main/CHANGES.md)
+  say: `HandleCall(ctx, req)`, and `lease.Checkpoint(ctx, …)` with the
+  handler's `ctx`, which ends at the caller's deadline, where it took
+  `p.Context()`. The README's and the example's adder do so.
+
 ## v0.3.0 (2026-12-08)
 
 The voter set changes while the cluster runs, one node at a time, as
