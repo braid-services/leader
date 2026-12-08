@@ -396,7 +396,7 @@ func (c Cluster) poll(ctx context.Context, from proc.Caller, voters []string) (s
 		if i := infoOf("", a.s); newer(i, best) {
 			best = i
 		}
-		if v := versionOf(a.s.GetVersion()); newest == nil || v.Newer(version) {
+		if v := versionOf(a.s.GetVersion()); v.Newer(version) {
 			newest, version = a.s.GetVoters(), v
 		}
 		if n >= majority {

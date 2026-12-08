@@ -82,6 +82,26 @@ func TestAddVoter(t *testing.T) {
 	})
 }
 
+// A lone voter adds a second, and then waits for it: two vote.
+// Guards I23.
+func TestAddVoterToOne(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := newWorld(t, "a").started()
+		w.mustAdd("a", 1, 1)
+		w.join("x")
+		if err := w.cl.AddVoter(w.ctx(), w.c.Node("x"), "x"); err != nil {
+			t.Fatal(err)
+		}
+		w.voters("a", "a", "x")
+		w.voters("x", "a", "x")
+		w.c.Stop("x")
+		time.Sleep(5 * time.Second)
+		if i := w.status("a"); i.Role == leader.Leader || i.Leader != "" {
+			t.Fatalf("one of two leads: %+v", i)
+		}
+	})
+}
+
 // A removed voter counts no more: the rest elect without it. The leader
 // removed hands over first.
 // Guards I19, I21, I22.
@@ -110,8 +130,8 @@ func TestRemoveVoter(t *testing.T) {
 		w.voters(last[0], last...)
 		w.c.Stop(l)
 		w.mustAdd("x", 2, 3)
-		if err := w.cl.RemoveVoter(w.ctx(), w.c.Node("x"), last[0]); !errors.Is(err, leader.ErrLastVoter) {
-			t.Fatalf("the last voter: %v", err)
+		if err := w.cl.RemoveVoter(w.ctx(), w.c.Node("x"), last[0]); !errors.Is(err, leader.ErrLastVoter) || errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("the last voter, refused at once: %v", err)
 		}
 	})
 }
@@ -126,16 +146,18 @@ func TestChangeRefused(t *testing.T) {
 		if err := w.cl.AddVoter(w.ctx(), w.c.Node("a"), "x"); !errors.Is(err, proc.ErrNoProc) {
 			t.Errorf("x runs no elector: %v", err)
 		}
-		if err := w.cl.RemoveVoter(w.ctx(), w.c.Node("a"), ""); err == nil {
-			t.Error("no node removed")
+		if err := w.cl.RemoveVoter(w.ctx(), w.c.Node("a"), ""); err == nil || !strings.Contains(err.Error(), "no node to add or remove") {
+			t.Errorf("no node removed: %v", err)
 		}
 		l := w.leaderOf()
 		f := w.others(l)[0]
 		if _, err := w.elector(l).Call[*leaderv1.Changed](w.ctx(), w.c.Node("x"), &leaderv1.Change{}); err == nil || !strings.Contains(err.Error(), "names no node") {
 			t.Errorf("a Change of no node: %v", err)
 		}
-		if _, err := w.elector(f).Call[*leaderv1.Changed](w.ctx(), w.c.Node("x"), &leaderv1.Change{Node: "x"}); !errors.Is(err, leader.ErrNotLeader) {
-			t.Errorf("a follower's Change: %v", err)
+		for _, ch := range []*leaderv1.Change{{Node: "x"}, {Node: l}} {
+			if _, err := w.elector(f).Call[*leaderv1.Changed](w.ctx(), w.c.Node("x"), ch); !errors.Is(err, leader.ErrNotLeader) {
+				t.Errorf("a follower's %v: %v", ch, err)
+			}
 		}
 		w.voters("a", "a", "b", "c")
 		w.c.Stop(l)

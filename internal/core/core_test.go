@@ -204,11 +204,16 @@ func TestIgnored(t *testing.T) {
 			t.Errorf("%v from n9: %+v, term %d", m.Kind, eff, e.term)
 		}
 	}
-	n.elect("n0")
-	// A follower that heard its leader ignores a vote request, and its term;
-	// a hand-over's it takes.
-	if eff := n.step("n1", Receive{From: "n2", Msg: vote}); len(eff.Send) != 0 || e.term != 1 {
-		t.Errorf("leased: %+v, term %d", eff, e.term)
+	l := n.elect("n0")
+	// A follower that heard its leader, and the leader, ignore a request for
+	// a vote or a pre-vote, and its term; a hand-over's a follower takes.
+	for _, m := range []Message{vote, {Kind: PreVote, Term: 5}} {
+		if eff := n.step("n1", Receive{From: "n2", Msg: m}); len(eff.Send) != 0 || e.term != 1 {
+			t.Errorf("leased %v: %+v, term %d", m.Kind, eff, e.term)
+		}
+		if eff := n.step("n0", Receive{From: "n2", Msg: m}); len(eff.Send) != 0 || l.term != 1 || l.role != Leader {
+			t.Errorf("%v to the leader: %+v, term %d", m.Kind, eff, l.term)
+		}
 	}
 	if eff := n.step("n1", Receive{From: "n2", Msg: Message{Kind: Vote, Term: 5, Transfer: true, Version: Version{1, 0}}}); len(eff.Send) != 1 || !eff.Send[0].Msg.Granted || e.term != 5 {
 		t.Errorf("transfer: %+v, term %d", eff, e.term)
@@ -443,6 +448,27 @@ func TestStaleVoteReply(t *testing.T) {
 	e.Step(Receive{From: "n1", Msg: Message{Kind: VoteReply, Term: 2, Granted: true}})
 	if e.role != Leader {
 		t.Errorf("%v", e.role)
+	}
+	// Votes after the election count for nothing: a leader is not elected
+	// again.
+	for _, from := range []string{"n2", "n1"} {
+		if eff := e.Step(Receive{From: from, Msg: Message{Kind: VoteReply, Term: 2, Granted: true}}); len(eff.Send) != 0 || len(e.votes) != 0 {
+			t.Errorf("%s's vote after the election: %+v, votes %v", from, eff, keys(e.votes))
+		}
+	}
+}
+
+// A leader that heard from no majority since its last quorum check steps
+// down, and its singleton is told to stop.
+// Guards I07.
+func TestDeposedLeaderStopsSingleton(t *testing.T) {
+	n := newNet(t, 3)
+	n.elect("n0")
+	if eff := n.step("n0", Fire{ElectionTimer}); eff.Demoted {
+		t.Fatalf("the acks of the election not counted: %+v", eff)
+	}
+	if eff := n.step("n0", Fire{ElectionTimer}); !eff.Demoted || !eff.Stop || n.es["n0"].role != Follower {
+		t.Errorf("no acks since: %+v, %v", eff, n.es["n0"].role)
 	}
 }
 

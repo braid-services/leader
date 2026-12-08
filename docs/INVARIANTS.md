@@ -177,11 +177,14 @@ timeouts at most.
   shell's election timer, at the election timeout exactly for a leader
   (`arm`)
 - **Guards:** TestCutOffLeaderStepsDown, TestCallWithoutMajority,
-  TestBackoff, TestStaleAck, TestConformance
+  TestBackoff, TestStaleAck, TestDeposedLeaderStopsSingleton,
+  TestConformance
 - **Broken on purpose:** the quorum check kept the leader: TestBackoff,
   TestConformance; TestCutOffLeaderStepsDown, TestCallWithoutMajority, and
   a test hung. An ack of an earlier term counted toward the check: nothing
-  failed; TestStaleAck was written.
+  failed; TestStaleAck was written. A deposed leader's running singleton
+  was not told to stop: TestConformance only, by a rare trace;
+  TestDeposedLeaderStopsSingleton was written.
 
 ## I08 A voter cut off does not depose the leader
 
@@ -379,7 +382,8 @@ it says why.
 
 - **Enforced by:** `Cluster.believed`, `Cluster.poll`, `newer`
 - **Guards:** TestCallFromAVoterCutOffButFromTheLeader, TestNewer,
-  TestUnansweringVoter, TestCallWithoutMajority, TestRemoveVoter
+  TestUnansweringVoter, TestCallWithoutMajority, TestRemoveVoter, TestPoll,
+  TestBelieved
 - **Broken on purpose:** the caller's own elector was not asked first, or
   was believed only when it knew no leader: nothing failed;
   TestCallFromAVoterCutOffButFromTheLeader was written. `newer` preferred
@@ -389,7 +393,10 @@ it says why.
   nothing failed; TestUnansweringVoter was extended. With no majority
   answering, Call returned no error: nothing failed;
   TestCallWithoutMajority was extended. The newer set an answer held was
-  not asked: TestRemoveVoter, written then.
+  not asked: TestRemoveVoter, written then. A poll stopped at the first
+  error, or took the first answer's set: nothing failed; TestPoll was
+  written. A leader found was not believed while a newer set was asked:
+  nothing failed; TestBelieved was written.
 
 ## I20 The election timer restarts on news of an election
 
@@ -472,7 +479,8 @@ A heartbeat of an elector older than voter sets leaves the set as it is.
   vote request of an `outsider`
 - **Guards:** TestIgnored, TestChangeAddsVoter, TestChangeRemovesVoter,
   TestHeartbeatCarriesVoters, TestHeartbeatWithoutVoters,
-  TestVoteFromAnotherFirstSet, TestAddVoter, TestConformance
+  TestVoteFromAnotherFirstSet, TestAddVoter, TestAddVoterToOne,
+  TestConformance
 - **Broken on purpose:** answers counted from any node: TestIgnored,
   TestChangeRemovesVoter. A change kept the removed voter's ack:
   TestChangeRemovesVoter, TestConformance. A node outside the set

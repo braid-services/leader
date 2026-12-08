@@ -85,7 +85,7 @@ func (e *elector[S]) run() error {
 		return err
 	}
 	for _, v := range e.core.Voters() {
-		if v != e.self {
+		if v != e.self { //nomutant:conditionals-negation a relay to every other voter comes on the first send to it: only its monitor starts later
 			e.relay(v) // to watch the voters from the start
 		}
 	}

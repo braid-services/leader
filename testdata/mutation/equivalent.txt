@@ -15,8 +15,8 @@
 # The core's guards that mirror the model's, where a conjunct is implied by
 # what the core keeps true: the traces never reach the state that tells.
 c7d3da7a78cfb9f1  core.go leased: only a follower has heard set; every other role clears it
-592350064b468f2a  core.go onHeartbeat: a heartbeat carries a version only with the state (broadcast)
-b99c049d9a7d3ddb  core.go campaigns: fire asks it only of a voter that does not lead
+297d688752339a0a  core.go onHeartbeat: a heartbeat carries a version only with the state (broadcast)
+8135d59fd761fb8d  core.go campaigns: fire asks it only of a voter that does not lead
 198e831347c162d2  core.go fire, HandOverTimer: only a leader resigns; reset clears resigning
 2760138b9aa22623  core.go fire, HandOverTimer: a singleton is Stopped only by resign, which sets resigning
 ba90f741f8c3f852  core.go fire, HandOverTimer: only a resigning leader's singleton is Stopped; reset clears both
@@ -28,8 +28,14 @@ de505451bbc3cc25  core.go exited: a voter that does not lead has no singleton (r
 d47eb293e3523f38  elector.go Checkpoint: a reply to one that is no call (Lease.Save) does nothing: proc's Reply returns ErrNotCall
 dcb349a36decfc5b  elector.go start: err stays set; only its wrap, which is logged, goes
 bbbbe4be885ea0fc  elector.go start: a log record only
+38bad02a113a26dd  elector.go run: a log record only
+637224edc739afc0  elector.go Peer: the core reads a message's voters only from a heartbeat with the state
+f43b72f5e2f684e3  elector.go change: the case emptied ends the switch, and a follower's change goes to the core, which refuses it: the same ErrNotLeader
+c0acc2355dfb65cc  elector.go run: a relay to each voter comes on the first send to it; only its monitor starts later, a window no test can time
+c7843e855d90b72b  elector.go run: a relay to each voter comes on the first send to it; only its monitor starts later, a window no test can time
 2a3246360340d9ca  elector.go reply: a local caller answered from a goroutine gets the same answer
 367a6811dcc2be9d  elector.go relay: Spec.delay is a test hook, zero but in FuzzCluster; a message on a slow link is lost, which the election allows
 38402f3d58b62861  elector.go relay: a message on a slow link is lost, which the election allows
 4ba4f3ced66075f0  store.go File.Save: the file not synced shows only after a machine crash, and not closed, in a descriptor no test counts
 6e6939f4214c902b  store.go File.Save: the directory not synced shows only after a machine crash
+9571a632ee70f584  leader.go believed: the same set asked again answers with no newer version, and the loop ends: a poll more

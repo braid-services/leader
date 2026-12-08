@@ -457,3 +457,58 @@ func TestRetry(t *testing.T) {
 		}
 	}
 }
+
+// standIn runs, on node of c, an elector of cl that answers every Inquire
+// with s, after pause.
+func standIn(t *testing.T, c *proctest.Cluster, cl Cluster, node string, pause time.Duration, s *leaderv1.Status) {
+	t.Helper()
+	if _, err := c.Node(node).Spawn(func(p *proc.Process[proto.Message]) error {
+		for {
+			m, err := p.Receive()
+			if err != nil {
+				return err
+			}
+			time.Sleep(pause)
+			_ = m.Reply(s, nil)
+		}
+	}, proc.WithName(ElectorName(cl.Name))); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// poll counts a majority of answers past a voter that answers with an
+// error first, and returns the newest state's voter set whichever answer
+// brings it.
+// Guards I19.
+func TestPoll(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c := proctest.New(t, "a", "b", "c", "d", "x")
+		cl := Cluster{Name: "poll"}
+		standIn(t, c, cl, "a", time.Millisecond, &leaderv1.Status{Term: 2, Version: &leaderv1.Version{Term: 2, Seq: 1}, Voters: []string{"a", "b", "c", "d"}})
+		standIn(t, c, cl, "b", 2*time.Millisecond, &leaderv1.Status{Term: 2, Leader: "b", Version: &leaderv1.Version{Term: 2, Seq: 3}, Voters: []string{"a", "b", "c", "x"}})
+		standIn(t, c, cl, "c", 3*time.Millisecond, &leaderv1.Status{Term: 1, Leader: "c", Version: &leaderv1.Version{Term: 1}, Voters: []string{"a", "b", "c"}})
+		// d runs no elector: its error comes first.
+		l, voters, version, err := cl.poll(t.Context(), c.Node("x"), []string{"a", "b", "c", "d"})
+		if err != nil || l != "b" || !slices.Equal(voters, []string{"a", "b", "c", "x"}) || version != (core.Version{Term: 2, Seq: 3}) {
+			t.Errorf("%q, %q, %v, %v", l, voters, version, err)
+		}
+	})
+}
+
+// A leader that a majority of the voters asked knows of is the one
+// believed, though their state holds a newer set: the newer set is asked
+// only when no leader is found.
+// Guards I19.
+func TestBelieved(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c := proctest.New(t, "a", "b", "c", "d", "x")
+		cl := Cluster{Name: "believed", Voters: []string{"a", "b", "c"}}
+		for _, n := range []string{"a", "b"} {
+			standIn(t, c, cl, n, 0, &leaderv1.Status{Term: 2, Leader: "a", Version: &leaderv1.Version{Term: 2, Seq: 1}, Voters: []string{"a", "b", "c", "d"}})
+		}
+		// Of the newer set, only a and b answer: no majority.
+		if l, err := cl.believed(t.Context(), c.Node("x")); err != nil || l != "a" {
+			t.Errorf("%q, %v", l, err)
+		}
+	})
+}

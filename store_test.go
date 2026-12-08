@@ -3,8 +3,11 @@ package leader_test
 import (
 	"bytes"
 	"errors"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -223,17 +226,18 @@ func (h exitReasons) OnExit(i proc.Info, reason string) {
 }
 
 // A Store that cannot be loaded, or holds a voter set that names a voter
-// twice, keeps the elector from starting: its supervisor gives up.
+// twice, keeps the elector from starting, which exits with why: its
+// supervisor gives up.
 func TestLoadFails(t *testing.T) {
 	twice, err := proto.Marshal(&leaderv1.Saved{Term: 1, Voters: []string{"a", "a"}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, saved := range [][]byte{{0xff}, twice} {
+	for saved, why := range map[string]string{"\xff": "loading from the Store", string(twice): "each voter once"} {
 		synctest.Test(t, func(t *testing.T) {
 			exits := exitReasons{mu: &sync.Mutex{}, reasons: map[proc.PID]string{}}
 			w := newWorldWith(t, []proctest.Option{proctest.WithConfig(func(_ string, cfg *proc.Config) { cfg.Hooks = []proc.Hooks{{OnExit: exits.OnExit}} })}, "a")
-			if err := w.stores["a"].Save(saved); err != nil {
+			if err := w.stores["a"].Save([]byte(saved)); err != nil {
 				t.Fatal(err)
 			}
 			sup := w.start("a")
@@ -241,9 +245,13 @@ func TestLoadFails(t *testing.T) {
 			synctest.Wait()
 			exits.mu.Lock()
 			reason, ok := exits.reasons[sup]
+			reasons := slices.Collect(maps.Values(exits.reasons))
 			exits.mu.Unlock()
 			if !ok || reason != actor.ReasonMaxRestarts {
 				t.Fatalf("%x: the supervisor's exit: %q, %v; want %q", saved, reason, ok, actor.ReasonMaxRestarts)
+			}
+			if !slices.ContainsFunc(reasons, func(r string) bool { return strings.Contains(r, why) }) {
+				t.Fatalf("%x: no exit says %q: %q", saved, why, reasons)
 			}
 			if _, ok := w.c.Node("a").Whereis(leader.ElectorName("count")); ok {
 				t.Fatalf("%x: an elector runs", saved)

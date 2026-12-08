@@ -85,8 +85,10 @@ from what the Store holds.
 The elector sends to each peer through a relay, a process of its own,
 linked to it, which also monitors the peer's elector: one for each voter
 from the start, and one for any other peer on the first send to it. A
-relay lives as long as its elector, since its exit would end the elector
-it is linked to: one for each node the elector ever sent to. A send, or a monitor,
+voter's relay watches it before the first heartbeat, so that a leader's
+exit right after it is seen as one, not as a dial that failed. A relay
+lives as long as its elector, since its exit would end the elector it is
+linked to: one for each node the elector ever sent to. A send, or a monitor,
 that waits for a dial to a node that does not answer holds that relay, for
 proc's `DialTimeout`, and never the elector and its heartbeats. A relay's
 monitor that fires for an elector that exited (its node stopped, or it
