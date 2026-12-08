@@ -83,7 +83,6 @@ func TestChild(t *testing.T) {
 
 // exits records the reasons the processes named name exit with.
 type exits struct {
-	proc.NopHooks
 	name    string
 	mu      sync.Mutex
 	reasons []string
@@ -102,7 +101,7 @@ func (h *exits) OnExit(i proc.Info, reason string) {
 func TestChildOnANonVoter(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		h := &exits{name: leader.ElectorName("count")}
-		w := newWorldWith(t, []proctest.Option{proctest.WithHooks(h)}, "a")
+		w := newWorldWith(t, []proctest.Option{proctest.WithHooks(proc.Hooks{OnExit: h.OnExit})}, "a")
 		child, err := leader.Child("election", w.spec("a"))
 		if err != nil {
 			t.Fatal(err)

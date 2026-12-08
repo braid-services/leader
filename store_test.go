@@ -212,7 +212,6 @@ func TestVoteSavedFirst(t *testing.T) {
 
 // exitReasons records each process's exit reason.
 type exitReasons struct {
-	proc.NopHooks
 	mu      *sync.Mutex
 	reasons map[proc.PID]string
 }
@@ -228,7 +227,7 @@ func (h exitReasons) OnExit(i proc.Info, reason string) {
 func TestLoadFails(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		exits := exitReasons{mu: &sync.Mutex{}, reasons: map[proc.PID]string{}}
-		w := newWorldWith(t, []proctest.Option{proctest.WithConfig(func(_ string, cfg *proc.Config) { cfg.Hooks = exits })}, "a")
+		w := newWorldWith(t, []proctest.Option{proctest.WithConfig(func(_ string, cfg *proc.Config) { cfg.Hooks = []proc.Hooks{{OnExit: exits.OnExit}} })}, "a")
 		if err := w.stores["a"].Save([]byte{0xff}); err != nil {
 			t.Fatal(err)
 		}
