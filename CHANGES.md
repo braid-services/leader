@@ -6,6 +6,22 @@ whether voters of the last release and the new one can share an election;
 a change to what a `Store` holds says whether the new release loads what
 the last one saved.
 
+## v0.2.0 (2026-12-08)
+
+For braid.services/proc v0.2.0, whose `Hooks` is a struct of funcs, and
+actor v0.2.0. The API, the wire and what a Store holds are v0.1.2's.
+
+```sh
+go get braid.services/leader@v0.2.0
+```
+
+- **Breaking:** requires braid.services/actor v0.2.0 and
+  braid.services/proc v0.2.1. proc v0.2.0 made `Hooks` a struct of funcs
+  and removed `NopHooks` and `JoinHooks`: code that implements proc's
+  `Hooks`, or uses either, moves as
+  [proc's notes](https://github.com/braid-services/proc/blob/v0.2.0/CHANGES.md#v020-2026-12-08)
+  say.
+
 ## v0.1.2 (2026-12-07)
 
 Nothing breaks: the API, the wire and what a Store holds are v0.1.1's.
