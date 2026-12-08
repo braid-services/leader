@@ -6,7 +6,7 @@ whether voters of the last release and the new one can share an election;
 a change to what a `Store` holds says whether the new release loads what
 the last one saved.
 
-## Unreleased
+## v0.3.0 (2026-12-08)
 
 The voter set changes while the cluster runs, one node at a time, as
 Raft's single-server change does. Voters of v0.2.0 and this release can
@@ -14,6 +14,10 @@ share an election, and a Store v0.2.0 saved loads; make no change to the
 voter set until every node runs this release, since an elector of v0.2.0
 keeps counting the set it started with. Once the set has changed, no node
 may go back to v0.2.0, which would ignore the set its Store holds.
+
+```sh
+go get braid.services/leader@v0.3.0
+```
 
 - **Breaking:** `Info` has `Voters`, a slice, so `Info` values no longer
   compare with `==`.
