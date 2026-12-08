@@ -7,10 +7,11 @@
 #   scripts/bugs.sh fuzz [time] each bug into the core, and a shell that sends
 #                               before its save is done: FuzzCluster breaks
 #                               the property the bug must break in one of 20
-#                               replays of the corpus, or else by fuzzing
-#                               within time (default 10m), in a copy of the
-#                               tree whose corpus passes 20 replays, each
-#                               bug from the tracked corpus alone
+#                               replays of the tracked corpus, or else, when
+#                               they all pass, by fuzzing within time
+#                               (default 10m), in a copy of the tree whose
+#                               corpus passes 20 replays, each bug from the
+#                               tracked corpus alone
 #   scripts/bugs.sh list        the names of the bugs fuzz puts back
 #
 # BUGS, a comma-separated list of names, puts only those back.
@@ -79,10 +80,11 @@ bug() {
   local start=$SECONDS
   if [ "$mode" = fuzz ]; then
     corpus # nothing the last bug's fuzzing found
-    # The corpus 20 times, then the fuzzer, unless the corpus broke the
-    # property, or failed otherwise than by breaking another.
-    (cd "$tree" && go test -count=20 -failfast -run '^FuzzCluster$' -overlay "$tmp/overlay.json" .) >"$tmp/$name.txt" 2>&1
-    if ! grep -qE -- "$caught" "$tmp/$name.txt" && { ! grep -q -- '--- FAIL\|build failed\|setup failed' "$tmp/$name.txt" || grep -qE '\["[A-Za-z]+: ' "$tmp/$name.txt"; }; then
+    # The corpus 20 times, every replay run, so that any one may break the
+    # bug's property; then the fuzzer if they all passed, as it stops at the
+    # first input that fails.
+    (cd "$tree" && go test -count=20 -run '^FuzzCluster$' -overlay "$tmp/overlay.json" .) >"$tmp/$name.txt" 2>&1
+    if ! grep -q -- '--- FAIL\|build failed\|setup failed' "$tmp/$name.txt"; then
       (cd "$tree" && go test -run '^$' -fuzz '^FuzzCluster$' -fuzztime "$fuzztime" -overlay "$tmp/overlay.json" .) >>"$tmp/$name.txt" 2>&1
     fi
   else
@@ -90,7 +92,7 @@ bug() {
   fi
   if grep -qE -- "$caught" "$tmp/$name.txt"; then
     echo "ok   $name ($((SECONDS - start)) s)"
-    [ "$mode" != fuzz ] || grep -m1 -oE "\"($property): ([^\"\\\\]|\\\\.)*\"" "$tmp/$name.txt" | sed -E 's/^"/       /; s/"$//'
+    [ "$mode" != fuzz ] || grep -m1 -oE "\"($property): ([^\"\\\\]|\\\\.)*\"" "$tmp/$name.txt" | sort -u | sed -E 's/^"/       /; s/"$//'
   elif grep -q 'build failed\|setup failed' "$tmp/$name.txt"; then
     fail "$name: does not build"
     cat "$tmp/$name.txt"

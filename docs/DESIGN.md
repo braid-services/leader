@@ -211,7 +211,8 @@ from the seeds alone, on a runner: `olderState` up to 18 minutes,
 Goroutines that wake at the same instant run in any order, so an input
 need not replay one run: the first kept for `staleVoteCounted` breaks
 the property in one run of five to ten, the second in each, so
-`scripts/bugs.sh fuzz` replays the corpus 20 times before it fuzzes. An
+`scripts/bugs.sh fuzz` replays the corpus 20 times, and fuzzes only when
+every replay passes, as the fuzzer stops at the first input that fails. An
 input reaches its bug only by FuzzCluster's operations and the shell's
 timing as they are: after v0.1.2's failover the nightly took 26 minutes
 to find `staleVoteCounted` from the first input alone. When they change,
