@@ -6,6 +6,25 @@ whether voters of the last release and the new one can share an election;
 a change to what a `Store` holds says whether the new release loads what
 the last one saved.
 
+## v0.4.1 (2026-12-10)
+
+For braid.services/proc v0.4.1, whose wire is v0.4.0's, and actor
+v0.4.0. leader's API, `braid.leader.v1` and what a `Store` holds are
+v0.4.0's: a Store v0.4.0 saved loads. Voters of v0.4.0, on proc v0.3, and
+of v0.4.1 share no election, as their nodes refuse each other's links.
+From this release, leader's minor version is proc's.
+
+```sh
+go get braid.services/leader@v0.4.1
+```
+
+- **Breaking:** requires braid.services/proc v0.4.1 and actor v0.4.0.
+  proc v0.4.0 changed the wire: a node of proc v0.4 and one of an earlier
+  release refuse each other's links. Stop the cluster and start it again
+  on proc v0.4, or start nodes of v0.4.1 as a cluster of their own and
+  move the work to it, as
+  [proc's notes](https://github.com/braid-services/proc/blob/v0.4.0/CHANGES.md#v040-2026-12-10) say.
+
 ## v0.4.0 (2026-12-09)
 
 For braid.services/actor v0.3.0, whose handlers take a context and the
