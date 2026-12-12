@@ -905,7 +905,7 @@ var File_braid_leader_v1_leader_proto protoreflect.FileDescriptor
 
 const file_braid_leader_v1_leader_proto_rawDesc = "" +
 	"\n" +
-	"\x1cbraid/leader/v1/leader.proto\x12\x0fbraid.leader.v1\x1a\x18braid/proc/v1/proc.proto\"/\n" +
+	"\x1cbraid/leader/v1/leader.proto\x12\x0fbraid.leader.v1\x1a\x17braid/proc/v1/pid.proto\"/\n" +
 	"\aVersion\x12\x12\n" +
 	"\x04term\x18\x01 \x01(\x04R\x04term\x12\x10\n" +
 	"\x03seq\x18\x02 \x01(\x04R\x03seq\"\xfa\x01\n" +

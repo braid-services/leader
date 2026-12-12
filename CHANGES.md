@@ -6,6 +6,34 @@ whether voters of the last release and the new one can share an election;
 a change to what a `Store` holds says whether the new release loads what
 the last one saved.
 
+## v0.5.0 (2026-12-12)
+
+For braid.services/proc v0.5.0, whose wire is new, and actor v0.5.0.
+leader's API, the messages of `braid.leader.v1` and what a `Store` holds are
+v0.4.1's: a Store v0.4.1 saved loads. Voters of v0.4.1 and v0.5.0 share no
+election, as their nodes refuse each other's links.
+
+```sh
+go get braid.services/leader@v0.5.0
+```
+
+### Breaking
+
+- Requires braid.services/proc v0.5.0 and actor v0.5.0. proc v0.5.0 changed
+  the wire: a node of proc v0.5 and one of an earlier release refuse each
+  other's links. Stop the cluster and start it again on v0.5, or start v0.5
+  nodes as a cluster of their own and move the work to it. [proc's
+  notes](https://github.com/braid-services/proc/blob/v0.5.0/CHANGES.md#v050-2026-12-12)
+  list what else it breaks.
+- `leader.proto` imports `PID` from `braid/proc/v1/pid.proto`, where proc
+  v0.5.0 moved it: a program that compiles `leader.proto` itself gives that
+  file too. The messages are as they were.
+
+### Fixed
+
+- With leader v0.4.1 and proc v0.5.0, a gRPC reflection client cannot
+  resolve `leader.proto`'s descriptor. With v0.5.0 of both it can.
+
 ## v0.4.1 (2026-12-10)
 
 For braid.services/proc v0.4.1, whose wire is v0.4.0's, and actor
