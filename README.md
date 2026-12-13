@@ -167,6 +167,8 @@ runs every week.
 
 ## Documentation
 
+- The guide on braid.services:
+  [leaders and singletons](https://braid.services/docs/singletons).
 - [pkg.go.dev/braid.services/leader](https://pkg.go.dev/braid.services/leader):
   the API, each identifier with its contract, and a runnable example.
 - [docs/DESIGN.md](docs/DESIGN.md): why the election is a pure core, how
