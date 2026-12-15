@@ -287,11 +287,11 @@ func (e *Elector) Voters() []string { return slices.Clone(e.voters) }
 // ErrVoters is New's error for a set of voters it cannot use.
 var ErrVoters = errors.New("leader: voters must name each voter once, and nothing empty")
 
-// sortedSet is names sorted, and whether they name some, each once, and
-// nothing empty.
-func sortedSet(names []string) ([]string, bool) {
-	vs := slices.Sorted(slices.Values(names))
-	return vs, len(vs) > 0 && !slices.Contains(vs, "") && len(slices.Compact(slices.Clone(vs))) == len(vs)
+// SortedVoters returns the sorted set of names and reports whether it is
+// nonempty and the input has no duplicates or empty names.
+func SortedVoters(names []string) ([]string, bool) {
+	vs := slices.Compact(slices.Sorted(slices.Values(names)))
+	return vs, len(vs) > 0 && vs[0] != "" && len(vs) == len(names)
 }
 
 // New returns the elector of node self, from what its Store holds: a
@@ -299,12 +299,12 @@ func sortedSet(names []string) ([]string, bool) {
 // a node outside its voter set neither campaigns nor counts in a majority,
 // until it holds a state whose voter set has it.
 func New(self string, first []string, saved Saved) (*Elector, error) {
-	vs, ok := sortedSet(first)
+	vs, ok := SortedVoters(first)
 	if !ok || self == "" {
 		return nil, fmt.Errorf("%w: %q", ErrVoters, first)
 	}
 	if saved.Voters != nil {
-		if vs, ok = sortedSet(saved.Voters); !ok {
+		if vs, ok = SortedVoters(saved.Voters); !ok {
 			return nil, fmt.Errorf("%w: the Store's %q", ErrVoters, saved.Voters)
 		}
 	}
@@ -680,7 +680,7 @@ func (e *Elector) settled() bool {
 // and keep the leader: the state's next version, with the new set, goes
 // out at once, and the new set's majority counts from then on.
 func (e *Elector) change(voters []string) {
-	vs, ok := sortedSet(voters)
+	vs, ok := SortedVoters(voters)
 	switch {
 	case e.role != Leader || e.resigning:
 		e.out.NotLeader = true
