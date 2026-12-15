@@ -49,6 +49,7 @@ a time is one run's unless a range is given.
 - [I21](#i21-the-leader-votes): The leader votes
 - [I22](#i22-the-voter-set-changes-one-voter-at-a-time-once-settled): The voter set changes one voter at a time, once settled
 - [I23](#i23-only-the-voters-of-the-state-a-node-holds-count): Only the voters of the state a node holds count
+- [I24](#i24-state-and-voters-fit-the-replication-budget): State and voters fit the replication budget
 
 ## I01 At most one leader per term
 
@@ -103,7 +104,7 @@ the state its singleton starts from, or a later one is.
   least the voter's own (`AtLeast`); `onHeartbeat` takes a heartbeat's
   state only when it is newer (`Newer`); the shell answers a checkpoint once
   a majority holds it (`committed`, `Effects.Commit`)
-- **Guards:** TestConformance, TestVersionOrder, FuzzCluster
+- **Guards:** TestConformance, TestVersionOrder, TestRecoveryBeforeAck, FuzzCluster
 - **Model:** CommittedSurvives, StartedSurvives
 - **FuzzCluster:** CommittedSurvives, from the checkpoints that returned and
   the state each singleton starts from, each stamped with the term of the
@@ -113,7 +114,8 @@ the state its singleton starts from, or a later one is.
   alone in 290 s here, up to 18 minutes on a runner. `olderStateVote`:
   TestConformance, and TestStartWaitsForThePrevious of the root package;
   FuzzCluster in 25 s. `Newer` compared the sequences of two terms:
-  nothing failed; TestVersionOrder was written.
+  nothing failed; TestVersionOrder was written. Recovery trusted a
+  visible but unsynced checkpoint: TestRecoveryBeforeAck.
 
 ## I04 A singleton starts only from a state a majority holds
 
@@ -140,9 +142,10 @@ fails ends the elector, which its supervisor starts again from what the
 Store holds.
 
 - **Enforced by:** `elector.step`: the save first, and an error returned
-  before any other effect
+  before any other effect; `elector.load` saves a nonempty record again
+  before using it
 - **Guards:** TestVoteSavedFirst, TestSaveFails, TestCheckpointSaveFails,
-  FuzzCluster
+  TestRecoveryBeforeAck, FuzzCluster
 - **FuzzCluster:** ElectionSafety, CommittedSurvives and
   SingletonCommitted, with a crash losing the save under way: the checks
   see a step only once its save is done, so a vote lost with its save is
@@ -151,7 +154,8 @@ Store holds.
   TestVoteSavedFirst was written; FuzzCluster in 11 s, SingletonCommitted
   by acknowledgements not yet saved. A failed save was ignored: TestVoteSavedFirst;
   TestSaveFails was extended. A checkpoint whose save failed was answered
-  as held: nothing failed; TestCheckpointSaveFails was written.
+  as held: nothing failed; TestCheckpointSaveFails was written. The
+  elector did not save on recovery: TestRecoveryBeforeAck.
 
 ## I06 One singleton at a time on a node
 
@@ -160,11 +164,13 @@ starts the next once it has, so that two terms' singletons never run on
 one node, and a singleton's name is free when it starts; a start whose
 term ended while it waited never happens.
 
-- **Enforced by:** `elector.start` (`pending`), `stop`, `gone`
-- **Guards:** TestStartWaitsForThePrevious
+- **Enforced by:** `elector.start` (`pending` and `actor.Infinity` for
+  shutdown), `stop`, `gone`
+- **Guards:** TestStartWaitsForThePrevious, TestElectorRestartWaitsForSingleton
 - **Broken on purpose:** `start` started at once beside the last:
   TestStartWaitsForThePrevious. `gone` kept the start it made: nothing
-  failed; TestStartWaitsForThePrevious was extended.
+  failed; TestStartWaitsForThePrevious was extended. The supervisor
+  stopped waiting for an anonymous singleton: TestElectorRestartWaitsForSingleton.
 
 ## I07 A leader that hears from no majority steps down
 
@@ -261,13 +267,15 @@ news, or the exit is seen again; not if it follows another leader, or
 another term, by then. A heartbeat that arrives only once it campaigns
 has it follow that leader again, and its relay watch it again: it waits
 out its own timer if the leader's node is gone, and fails over again if
-only the elector exited.
+only the elector exited. A relay's own exit ends its elector, so the
+restarted elector watches and sends through a fresh relay.
 
-- **Enforced by:** `relay` (its monitor, `PeerDown`, `Watch`), `handle`
+- **Enforced by:** `elector.relay` (`LinkChild`), `relay` (its monitor,
+  `PeerDown`, `Watch`), `handle`
   (`PeerDown`), `failover`, `fire`
 - **Guards:** TestFailoverOnStop, TestFailoverOnlyForTheLeader,
   TestRelayWatchesAgain, TestFailoverWithinHalfAnElectionTimeout,
-  TestFailover
+  TestFailover, TestRelayExit
 - **Broken on purpose:** a `PeerDown` set no failover: TestFailoverOnStop,
   TestFailoverWithinHalfAnElectionTimeout, TestFailover. A `PeerDown` of a
   broken link, or of another voter than the leader, moved the timer:
@@ -286,7 +294,7 @@ only the elector exited.
   TestFailover. It was drawn again at each `PeerDown`: TestFailover. It
   was kept once it fired: hung. The elector did not wake for it:
   TestFailoverOnStop, TestFailoverWithinHalfAnElectionTimeout,
-  TestFailover.
+  TestFailover. The elector kept the PID of a dead relay: TestRelayExit.
 
 ## I13 No peer and no caller holds up the elector
 
@@ -361,7 +369,8 @@ elector answers no call of fails at once.
 
 `File`'s `Save` writes a temporary file, syncs it, renames it over the
 file and syncs the directory, so a crash leaves the old contents or the
-new, and a save that fails leaves the old.
+new. A failure before the rename leaves the old contents; one after it
+can leave the new contents visible but not durable (I05).
 
 - **Enforced by:** `file.Save`
 - **Guards:** TestFile, TestFileFails, TestFileInADirectoryNotOpened
@@ -491,3 +500,16 @@ A heartbeat of an elector older than voter sets leaves the set as it is.
   voters emptied the set: TestHeartbeatWithoutVoters. The elector took a
   vote request of a node outside its set holding no state, or dropped one
   whatever the node held: TestVoteFromAnotherFirstSet, written then.
+
+## I24 State and voters fit the replication budget
+
+The marshalled state takes at most half of `Spec.MaxMessageSize` and the
+encoded voter set at most an eighth. A checkpoint or addition over its
+limit returns `ErrTooLarge` without changing the state. An oversized
+heartbeat's state is not accepted; an oversized record stops recovery.
+
+- **Enforced by:** `Spec.withDefaults`, `stateLimit`, `fits`,
+  `Lease.checkpoint`, `elector.handle`, `change` and `load`
+- **Guards:** TestStateLimit, TestVoterSetLimit
+- **Broken on purpose:** the lease accepted a larger state: TestStateLimit.
+  The leader added a voter past the limit: TestVoterSetLimit.

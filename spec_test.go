@@ -26,6 +26,8 @@ func TestSpecRefused(t *testing.T) {
 			{"no voters", func(s *leader.Spec[state]) { s.Cluster.Voters = nil }, "each voter once"},
 			{"a voter twice", func(s *leader.Spec[state]) { s.Cluster.Voters = []string{"a", "b", "a"} }, "each voter once"},
 			{"an empty voter", func(s *leader.Spec[state]) { s.Cluster.Voters = []string{"a", ""} }, "each voter once"},
+			{"oversized voters", func(s *leader.Spec[state]) { s.Cluster.Voters = []string{strings.Repeat("v", 8<<10)} }, "too large"},
+			{"small budget", func(s *leader.Spec[state]) { s.MaxMessageSize = 64<<10 - 1 }, "at least"},
 			{"no store", func(s *leader.Spec[state]) { s.Store = nil }, "Store is required"},
 			{"no singleton", func(s *leader.Spec[state]) { s.Singleton = nil }, "Singleton is required"},
 			{"slow heartbeats", func(s *leader.Spec[state]) { s.HeartbeatInterval = time.Second }, "shorter than"},

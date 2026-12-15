@@ -16,9 +16,11 @@ import (
 // its own.
 type Store interface {
 	// Load returns what Save saved last, or nothing if it never did.
+	// A failed Save may leave the old value or the new one. The elector
+	// saves a nonempty value again before using it.
 	Load() ([]byte, error)
-	// Save replaces what is saved with b, and returns once that would
-	// outlast a crash of the machine.
+	// Save replaces what is saved with b. Success means b would outlast
+	// a crash of the machine, even if it was already visible to Load.
 	Save(b []byte) error
 }
 

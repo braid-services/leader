@@ -105,6 +105,38 @@ func TestSingletonCannotStart(t *testing.T) {
 	}
 }
 
+// The next elector waits for even an anonymous singleton to exit.
+// Guards I06.
+func TestElectorRestartWaitsForSingleton(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := newWorld(t, "a")
+		w.tune = func(_ string, s *leader.Spec[state]) {
+			s.Singleton = func(l *leader.Lease[state], _ state) (actor.ChildSpec, error) {
+				return actor.ChildFunc("", func(p *proc.Process[state]) error {
+					w.record("start %d", l.Term())
+					_, err := p.Receive()
+					if l.Term() == 1 {
+						time.Sleep(8 * time.Second)
+					}
+					w.record("exit %d", l.Term())
+					return err
+				}).WithShutdown(time.Second), nil
+			}
+		}
+		w.started()
+		time.Sleep(time.Second)
+		n := w.c.Node("a")
+		pid, _ := n.Whereis(leader.ElectorName(w.cl.Name))
+		if err := n.Exit(t.Context(), pid, "crash"); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(10 * time.Second)
+		if missing := w.order("start 1", "exit 1", "start 2"); missing != nil {
+			t.Fatalf("missing or out of order: %q in %q", missing, w.events)
+		}
+	})
+}
+
 // A node that leads again before its last singleton has exited starts the
 // next once it has; if the new term ends first, the next never starts.
 // Guards I06.

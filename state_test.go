@@ -14,6 +14,7 @@ import (
 	"google.golang.org/protobuf/types/known/wrapperspb"
 
 	"braid.services/leader"
+	leaderv1 "braid.services/leader/proto/braid/leader/v1"
 )
 
 // A leader's crash loses nothing a checkpoint returned: the next leader's
@@ -191,6 +192,76 @@ func TestWholeClusterRestarts(t *testing.T) {
 			t.Fatalf("term %d after %d", i.Term, term)
 		}
 	})
+}
+
+// A state at the limit travels; one byte more changes neither voter's state.
+// Guards I24.
+func TestStateLimit(t *testing.T) {
+	for _, budget := range []int{0, 64 << 10, 128 << 10} {
+		synctest.Test(t, func(t *testing.T) {
+			size := max(budget, 64<<10)
+			w := newWorldWith(t, []proctest.Option{proctest.WithConfig(func(_ string, cfg *proc.Config) {
+				cfg.MaxMessageSize = size
+			})}, "a", "b")
+			type value = *wrapperspb.BytesValue
+			started := make(chan *leader.Lease[value], 1)
+			for _, node := range w.cl.Voters {
+				_, err := leader.Start(w.c.Node(node), leader.Spec[value]{
+					Cluster: w.cl, Store: w.stores[node], MaxMessageSize: budget,
+					Singleton: func(l *leader.Lease[value], _ value) (actor.ChildSpec, error) {
+						started <- l
+						return actor.ChildFunc("", func(p *proc.Process[value]) error {
+							_, err := p.Receive()
+							return err
+						}), nil
+					},
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			ctx := w.ctx()
+			var lease *leader.Lease[value]
+			select {
+			case lease = <-started:
+			case <-ctx.Done():
+				t.Fatal("no singleton")
+			}
+			good := wrapperspb.Bytes(make([]byte, size/2-4)) // plus the tag and length
+			if err := lease.Checkpoint(ctx, good); err != nil {
+				t.Fatal(err)
+			}
+			l := w.leaderOf()
+			f := w.others(l)[0]
+			version := w.inspect(l)["state"]
+			bad := wrapperspb.Bytes(append(good.GetValue(), 0))
+			if err := lease.Checkpoint(ctx, bad); !errors.Is(err, leader.ErrTooLarge) {
+				t.Fatalf("Checkpoint: %v", err)
+			}
+			if err := lease.Save(bad); !errors.Is(err, leader.ErrTooLarge) {
+				t.Fatalf("Save: %v", err)
+			}
+			raw := make([]byte, size/2+1)
+			c := &leaderv1.Checkpoint{Term: lease.Term(), Value: raw}
+			if _, err := w.elector(l).Call[*leaderv1.Checkpointed](ctx, w.c.Node(l), c); !errors.Is(err, leader.ErrTooLarge) {
+				t.Fatalf("local checkpoint: %v", err)
+			}
+			hb := &leaderv1.Peer{Kind: leaderv1.Kind_KIND_HEARTBEAT, Term: lease.Term(), HasState: true,
+				Version: &leaderv1.Version{Term: lease.Term(), Seq: 2}, Value: raw, Voters: w.cl.Voters}
+			if err := w.elector(f).Send(ctx, w.c.Node(l), hb); err != nil {
+				t.Fatal(err)
+			}
+			synctest.Wait()
+			for _, n := range w.cl.Voters {
+				if got := w.inspect(n)["state"]; got != version {
+					t.Fatalf("%s held %s, now holds %s", n, version, got)
+				}
+			}
+			if err := lease.Checkpoint(ctx, good); err != nil {
+				t.Fatalf("next checkpoint: %v", err)
+			}
+		})
+	}
 }
 
 // A state that does not marshal is refused by Checkpoint and Save alike,
