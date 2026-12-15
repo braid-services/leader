@@ -123,6 +123,16 @@ returned, or a later one.
   `File` for production, `Memory` for tests and for voters that run in one
   process.
 
+### Checkpoint size
+
+Set `Spec.MaxMessageSize` alike on every voter, no higher than the smallest
+proc message limit in the cluster. The default is 64 KiB: 32 KiB for the
+marshalled state, 8 KiB for the encoded voter set, and the rest for the
+elector name, framing and metadata. `Checkpoint`, `Save` and `AddVoter`
+return `leader.ErrTooLarge` rather than install a state or set over its
+limit. Size the budget for existing Stores too: a voter cannot start from
+an oversized record.
+
 ## What is promised
 
 - At most one leader per term.

@@ -57,6 +57,29 @@ transition.
 The effects' byte slices are the elector's: the shell reads them and
 changes none. The elector copies the values it is given.
 
+A failed save can leave the new value visible without making it durable:
+`File` may have renamed the temporary file but failed to sync the directory.
+The elector saves a nonempty record again on recovery before using it.
+Otherwise a repeated heartbeat carrying that same version gets an ack
+without a save, and a crash can lose a state counted in a majority.
+
+### What fits in a heartbeat
+
+A checkpoint goes to a local process, where proc sets no size limit. If
+the leader saved a state too large to send to its peers, it could win every
+election with that newer state and never replicate it. The shell checks
+the limits before the core takes a checkpoint, a new voter or a peer's
+state, and before it uses a saved record.
+
+`Spec.MaxMessageSize` is a cluster-wide budget, by default the smallest
+message limit proc allows (64 KiB). Half is for the marshalled state and
+an eighth for the voter set as encoded in a `Peer`. Independent limits
+let `Lease.Save` check a state without asking the elector, even while the
+set changes. This leaves at least 24 KiB for the elector name (at most
+16 KiB), the rest of the heartbeat, framing and any hook metadata. A
+deployment must allow for its hooks and set the budget no higher than
+the smallest send or receive limit in the cluster.
+
 ### Timers
 
 The election timer runs all the time. It fires a random time between the
@@ -80,10 +103,12 @@ row, up to a cap.
 `Start` and `Child` build a one-for-all supervisor of the elector, a
 permanent child, and of the singleton, a temporary one: the elector's exit
 stops the singleton with it, and the supervisor starts the elector again
-from what the Store holds.
+from what the Store holds. The singleton's shutdown is `actor.Infinity`:
+a timeout would let the next elector start another singleton while an
+anonymous one still ran.
 
 The elector sends to each peer through a relay, a process of its own,
-linked to it, which also monitors the peer's elector: one for each voter
+linked both ways, which also monitors the peer's elector: one for each voter
 from the start, and one for any other peer on the first send to it. A
 voter's relay watches it before the first heartbeat, so that a leader's
 exit right after it is seen as one, not as a dial that failed. A relay

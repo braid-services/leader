@@ -46,7 +46,7 @@ func TestFile(t *testing.T) {
 	}
 }
 
-// A save File cannot complete fails, and leaves what was saved before.
+// A save that fails before the rename leaves the previous file.
 // Guards I18.
 func TestFileFails(t *testing.T) {
 	dir := t.TempDir()
@@ -147,6 +147,51 @@ func TestCheckpointSaveFails(t *testing.T) {
 	})
 }
 
+// renamed makes a save visible before its directory sync succeeds.
+type renamed struct {
+	leader.Store
+	durable leader.Store
+	fail    atomic.Int32
+}
+
+func (s *renamed) Save(b []byte) error {
+	if err := s.Store.Save(b); err != nil {
+		return err
+	}
+	if s.fail.Add(-1) >= 0 {
+		return errors.New("directory sync failed")
+	}
+	return s.durable.Save(b)
+}
+
+// A follower must make a visible save durable before acknowledging it.
+// Guards I03, I05.
+func TestRecoveryBeforeAck(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := newWorld(t, "a", "b", "c")
+		for n := range w.stores {
+			w.stores[n] = &renamed{Store: leader.Memory(), durable: leader.Memory()}
+		}
+		w.started()
+		w.mustAdd("a", 1, 1)
+		l := w.leaderOf()
+		rest := w.others(l)
+		f, other := rest[0], rest[1]
+		w.c.Kill(other) // the checkpoint needs f's ack
+		s := w.stores[f].(*renamed)
+		s.fail.Store(2) // the checkpoint and the first recovery
+		if err := w.lease(l).Checkpoint(w.ctx(), wrapperspb.Int64(42)); err != nil {
+			t.Fatal(err)
+		}
+		w.c.Kill(f)
+		w.c.Kill(l)
+		w.stores[f] = s.durable
+		w.restart(f)
+		w.restart(other)
+		w.mustAdd(f, 0, 42)
+	})
+}
+
 // A Store in a directory that cannot be opened, to sync it, is not
 // written to.
 // Guards I18.
@@ -233,7 +278,15 @@ func TestLoadFails(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for saved, why := range map[string]string{"\xff": "loading from the Store", string(twice): "each voter once"} {
+	large, err := proto.Marshal(&leaderv1.Saved{Value: make([]byte, 32<<10+1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for saved, why := range map[string]string{
+		"\xff":        "loading from the Store",
+		string(twice): "each voter once",
+		string(large): leader.ErrTooLarge.Error(),
+	} {
 		synctest.Test(t, func(t *testing.T) {
 			exits := exitReasons{mu: &sync.Mutex{}, reasons: map[proc.PID]string{}}
 			w := newWorldWith(t, []proctest.Option{proctest.WithConfig(func(_ string, cfg *proc.Config) { cfg.Hooks = []proc.Hooks{{OnExit: exits.OnExit}} })}, "a")

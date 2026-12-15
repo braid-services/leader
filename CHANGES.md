@@ -6,6 +6,24 @@ whether voters of the last release and the new one can share an election;
 a change to what a `Store` holds says whether the new release loads what
 the last one saved.
 
+## Unreleased
+
+- Set `Spec.MaxMessageSize` on every voter before upgrading if a stored
+  or future state exceeds 32 KiB or the encoded voter set exceeds 8 KiB.
+  Use the same budget everywhere: at least twice the largest marshalled
+  state and eight times the largest encoded voter set, no less than 64 KiB
+  and no more than each node's proc message limit. Raise the transport
+  limits first if necessary. Oversized updates fail with `ErrTooLarge`;
+  a voter with an oversized Store record cannot start. The wire and Store
+  formats are unchanged.
+- Recovery saves a nonempty record again before acknowledging it. A failed
+  directory sync can no longer cost a checkpoint a majority acknowledged.
+- The supervisor waits for the singleton to exit before restarting the
+  elector, overriding even an anonymous child's shutdown timeout. A
+  singleton that never exits prevents that restart.
+- A relay's exit restarts the elector instead of losing contact with a
+  voter for good.
+
 ## v0.5.0 (2026-12-12)
 
 For braid.services/proc v0.5.0, whose wire is new, and actor v0.5.0.

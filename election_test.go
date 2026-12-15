@@ -166,6 +166,29 @@ func TestFailoverOnStop(t *testing.T) {
 	})
 }
 
+// A relay's exit restarts its elector, which can reach the peer again.
+// Guards I12.
+func TestRelayExit(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := newWorld(t, "a", "b").started()
+		w.mustAdd("a", 1, 1)
+		n := w.c.Node(w.leaderOf())
+		old, _ := n.Whereis(leader.ElectorName(w.cl.Name))
+		for _, p := range n.Processes() {
+			if p.Parent == old && p.Label == "leader relay" {
+				if err := n.Exit(t.Context(), p.PID, "relay failed"); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		synctest.Wait()
+		if now, ok := n.Whereis(leader.ElectorName(w.cl.Name)); !ok || now == old {
+			t.Fatalf("elector %v not replaced: %v", old, now)
+		}
+		w.mustAdd("x", 1, 2)
+	})
+}
+
 // A follower campaigns early only when its leader's elector exits: not
 // when another voter's does, nor when its link to the leader breaks, which
 // may be a partition the leader outlives.

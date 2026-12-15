@@ -40,6 +40,8 @@ var (
 	ErrNoLeader = errors.New("leader: no leader is known")
 	// ErrLastVoter is Cluster.RemoveVoter's answer for the only voter.
 	ErrLastVoter = errors.New("leader: the only voter cannot be removed")
+	// ErrTooLarge says the state or voter set exceeds its share of Spec.MaxMessageSize.
+	ErrTooLarge = errors.New("leader: state or voter set too large to replicate")
 )
 
 // errUnsettled is the leader's answer to a change of the voters while no
@@ -81,8 +83,9 @@ type Spec[S proto.Message] struct {
 	// Required: File for production, Memory for tests.
 	Store Store
 	// Singleton builds what runs on the leader, given the state the last
-	// leader checkpointed, empty before any has. Required. Its Restart is
-	// Temporary, whatever it says: a singleton that exits by itself ends
+	// leader checkpointed, empty before any has. Required. Its Shutdown is
+	// actor.Infinity: the supervisor waits for it to exit before restarting
+	// the elector. Its Restart is actor.Temporary: an exit of its own ends
 	// its node's leadership, which backs off before it campaigns again,
 	// longer after each failure in a row. For restarts in place, make it
 	// an actor.ChildSupervisor.
@@ -95,6 +98,12 @@ type Spec[S proto.Message] struct {
 	// HeartbeatInterval is how often the leader sends its heartbeats,
 	// shorter than ElectionTimeout. Default 50ms.
 	HeartbeatInterval time.Duration
+	// MaxMessageSize is the replication budget in bytes. Use the same on
+	// every voter, at most the smallest proc.Config.MaxMessageSize. The
+	// marshalled state may take half, the encoded voter set an eighth;
+	// the rest is for addressing, framing and metadata. Default and
+	// minimum 64 KiB.
+	MaxMessageSize int
 
 	// observe, if set, sees each step of the core once its save is done,
 	// before its messages go: FuzzCluster's checker.
@@ -108,17 +117,26 @@ type Spec[S proto.Message] struct {
 	delay func(peer string) time.Duration
 }
 
-// The defaults of Spec's durations.
+// Spec's defaults.
 const (
 	defaultElectionTimeout   = 150 * time.Millisecond
 	defaultHeartbeatInterval = 50 * time.Millisecond
+	minMessageSize           = 64 << 10
 )
+
+func (s Spec[S]) stateLimit() int { return s.MaxMessageSize / 2 }
+
+// Separate limits let Save check the state without waiting for the voter set.
+func (s Spec[S]) fits(value []byte, voters []string) bool {
+	return len(value) <= s.stateLimit() && proto.Size(&leaderv1.Peer{Voters: voters}) <= s.MaxMessageSize/8
+}
 
 // withDefaults is s checked, with its defaults.
 func (s Spec[S]) withDefaults() (Spec[S], error) {
 	if s.ElectionTimeout < 0 || s.HeartbeatInterval < 0 {
 		return s, fmt.Errorf("leader: Spec.ElectionTimeout (%v) and HeartbeatInterval (%v) must not be negative", s.ElectionTimeout, s.HeartbeatInterval)
 	}
+	s.MaxMessageSize = cmp.Or(s.MaxMessageSize, minMessageSize)
 	s.ElectionTimeout = cmp.Or(s.ElectionTimeout, defaultElectionTimeout)
 	s.HeartbeatInterval = cmp.Or(s.HeartbeatInterval, defaultHeartbeatInterval)
 	if s.jitter == nil {
@@ -136,6 +154,10 @@ func (s Spec[S]) withDefaults() (Spec[S], error) {
 		return s, errors.New("leader: Spec.Cluster.Name is required")
 	case len(vs) == 0 || slices.Contains(vs, "") || len(slices.Compact(vs)) != len(s.Cluster.Voters):
 		return s, fmt.Errorf("leader: Spec.Cluster.Voters must name each voter once: %q", s.Cluster.Voters)
+	case s.MaxMessageSize < minMessageSize:
+		return s, fmt.Errorf("leader: Spec.MaxMessageSize (%d) must be at least %d", s.MaxMessageSize, minMessageSize)
+	case !s.fits(nil, s.Cluster.Voters):
+		return s, ErrTooLarge
 	case s.Store == nil:
 		return s, errors.New("leader: Spec.Store is required")
 	case s.Singleton == nil:
@@ -415,7 +437,7 @@ func (c Cluster) poll(ctx context.Context, from proc.Caller, voters []string) (s
 // (Start), which takes the state with the change; AddVoter returns the
 // error of asking it (Status) if it runs none. A node already a voter is
 // not added again: AddVoter returns once a majority holds the leader's
-// state.
+// state. A voter set too large to replicate is refused with ErrTooLarge.
 //
 // The set changes one node at a time: while the last change, or the
 // leader's election, is not yet held by a majority, the leader refuses the

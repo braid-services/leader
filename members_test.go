@@ -40,6 +40,22 @@ func (w *world) voters(node string, want ...string) {
 	w.t.Fatalf("%s holds the voters %q, want %q", node, w.status(node).Voters, want)
 }
 
+// At the voter set limit, adding even a short name would exceed it.
+// Guards I24.
+func TestVoterSetLimit(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		a := strings.Repeat("a", 8<<10-3) // plus the tag and length
+		w := newWorld(t, a).started()
+		w.mustAdd(a, 1, 1)
+		w.join("x")
+		if err := w.cl.AddVoter(w.ctx(), w.c.Node(a), "x"); !errors.Is(err, leader.ErrTooLarge) {
+			t.Fatalf("AddVoter: %v", err)
+		}
+		w.voters(a, a)
+		w.mustAdd(a, 1, 2)
+	})
+}
+
 // A node outside the voters hears from no leader, and never campaigns;
 // added, it follows the leader, votes, and counts toward the majority.
 // Guards I22, I23.

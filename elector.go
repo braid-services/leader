@@ -111,12 +111,18 @@ func (e *elector[S]) run() error {
 	}
 }
 
-// load is what the Store holds.
+// A failed save may be visible but not durable. Save it before voting or acknowledging.
 func (e *elector[S]) load() (core.Saved, error) {
 	b, err := e.spec.Store.Load()
 	var s leaderv1.Saved
 	if err == nil {
 		err = proto.Unmarshal(b, &s)
+	}
+	if err == nil && !e.spec.fits(s.GetValue(), s.GetVoters()) {
+		err = ErrTooLarge
+	}
+	if err == nil && len(b) != 0 {
+		err = e.spec.Store.Save(b)
 	}
 	if err != nil {
 		return core.Saved{}, fmt.Errorf("leader: loading from the Store: %w", err)
@@ -131,7 +137,7 @@ func (e *elector[S]) relay(node string) proc.PID {
 	if pid, ok := e.relays[node]; ok {
 		return pid
 	}
-	a, _ := e.p.Spawn(relay(node, ElectorName(e.spec.Cluster.Name), e.spec.delay), proc.LinkParent(), proc.WithLabel("leader relay"))
+	a, _ := e.p.Spawn(relay(node, ElectorName(e.spec.Cluster.Name), e.spec.delay), proc.LinkParent(), proc.LinkChild(), proc.WithLabel("leader relay"))
 	e.relays[node] = a.PID()
 	return a.PID()
 }
@@ -292,6 +298,9 @@ func (e *elector[S]) handle(m proc.Msg[proto.Message]) error {
 			return nil // of a newer protocol, or none
 		}
 		node := m.From.Node
+		if b.GetHasState() && !e.spec.fits(b.GetValue(), b.GetVoters()) {
+			return nil
+		}
 		if outsider(b, node, e.core.Voters()) {
 			return nil
 		}
@@ -308,6 +317,10 @@ func (e *elector[S]) handle(m proc.Msg[proto.Message]) error {
 	case *leaderv1.Checkpoint:
 		if m.From.Node != e.self { // a lease is this node's
 			e.reply(m, nil, ErrNotLeader)
+			return nil
+		}
+		if len(b.GetValue()) > e.spec.stateLimit() {
+			e.reply(m, nil, ErrTooLarge)
 			return nil
 		}
 		eff, err := e.step(core.Checkpoint{Term: b.GetTerm(), Value: b.GetValue()})
@@ -409,6 +422,10 @@ func (e *elector[S]) change(m proc.Msg[proto.Message], b *leaderv1.Change) error
 		vs = slices.DeleteFunc(vs, func(v string) bool { return v == node })
 	} else {
 		vs = append(vs, node)
+		if !e.spec.fits(nil, vs) {
+			e.reply(m, nil, ErrTooLarge)
+			return nil
+		}
 	}
 	// The leader's own set with one other node put in or taken out: the core
 	// refuses it only while unsettled, or handing over.
@@ -440,12 +457,12 @@ func (e *elector[S]) start(s core.Start) {
 	if err != nil {
 		err = fmt.Errorf("leader: the state does not unmarshal: %w", err)
 	} else {
-		lease := &Lease[S]{node: e.p.Node(), elector: proc.AddrOf[proto.Message](e.p.PID()), term: s.Term}
+		lease := &Lease[S]{node: e.p.Node(), elector: proc.AddrOf[proto.Message](e.p.PID()), term: s.Term, limit: e.spec.stateLimit()}
 		spec, err = e.spec.Singleton(lease, state)
 	}
 	var pid proc.PID
 	if err == nil {
-		pid, err = actor.StartChild(e.p.Context(), e.p, e.p.Parent(), spec.WithRestart(actor.Temporary))
+		pid, err = actor.StartChild(e.p.Context(), e.p, e.p.Parent(), spec.WithRestart(actor.Temporary).WithShutdown(actor.Infinity))
 	}
 	if err != nil {
 		e.p.Log().Error("leader: the singleton did not start", "cluster", e.spec.Cluster.Name, "term", s.Term, "error", err)
