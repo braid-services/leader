@@ -32,7 +32,7 @@ type elector[S proto.Message] struct {
 	exit    failover                  // set by the leader's exit, until it fires
 	single  *singleton                // the singleton started last, until it is gone
 	pending *core.Start               // a Start that waits for single to be gone
-	queue   []core.Input              // inputs the effects gave rise to
+	aborted *core.Exited              // a failed or cancelled start to report after this step
 	checks  []waiter                  // calls of Checkpoint and Change, until committed
 	quits   []proc.Msg[proto.Message] // calls of Resign, until handed over
 }
@@ -142,11 +142,19 @@ func (e *elector[S]) relay(node string) proc.PID {
 	return a.PID()
 }
 
-// step takes the core a step on in, and carries out its effects, then
-// steps the inputs they queued the same way. An error is a save that
-// failed: nothing else of its step was done, and the elector ends with it,
-// for its supervisor to start it again from what the Store holds.
+// step applies all effects before reporting a failed or cancelled start.
 func (e *elector[S]) step(in core.Input) (core.Effects, error) {
+	first, err := e.stepOnce(in)
+	for err == nil && e.aborted != nil {
+		exit := *e.aborted
+		e.aborted = nil
+		_, err = e.stepOnce(exit)
+	}
+	return first, err
+}
+
+// stepOnce saves first. A failed save ends the elector before any other effect.
+func (e *elector[S]) stepOnce(in core.Input) (core.Effects, error) {
 	eff := e.core.Step(in)
 	if eff.Save != nil {
 		b, err := proto.MarshalOptions{Deterministic: true}.Marshal(&leaderv1.Saved{
@@ -207,13 +215,6 @@ func (e *elector[S]) step(in core.Input) (core.Effects, error) {
 		e.timers[core.HandOverTimer] = time.Time{}
 	} else if e.timers[core.HeartbeatTimer].IsZero() {
 		e.timers[core.HeartbeatTimer] = now.Add(e.spec.HeartbeatInterval)
-	}
-	// Then what the effects queued, each a step of its own.
-	if len(e.queue) > 0 {
-		in := e.queue[0]
-		e.queue = e.queue[1:]
-		_, err := e.step(in)
-		return eff, err
 	}
 	return eff, nil
 }
@@ -466,7 +467,7 @@ func (e *elector[S]) start(s core.Start) {
 	}
 	if err != nil {
 		e.p.Log().Error("leader: the singleton did not start", "cluster", e.spec.Cluster.Name, "term", s.Term, "error", err)
-		e.queue = append(e.queue, core.Exited{Term: s.Term})
+		e.aborted = &core.Exited{Term: s.Term}
 		return
 	}
 	e.p.Monitor(pid)
@@ -478,7 +479,7 @@ func (e *elector[S]) start(s core.Start) {
 func (e *elector[S]) stop() {
 	switch {
 	case e.pending != nil:
-		e.queue = append(e.queue, core.Exited{Term: e.pending.Term})
+		e.aborted = &core.Exited{Term: e.pending.Term}
 		e.pending = nil
 	case e.single != nil:
 		e.single.stop = true

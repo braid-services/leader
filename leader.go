@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"math/rand/v2"
 	"slices"
-	"sync"
 	"time"
 
 	"braid.services/actor"
@@ -145,14 +144,14 @@ func (s Spec[S]) withDefaults() (Spec[S], error) {
 	if s.delay == nil {
 		s.delay = func(string) time.Duration { return 0 }
 	}
-	vs := slices.Sorted(slices.Values(s.Cluster.Voters))
+	_, valid := core.SortedVoters(s.Cluster.Voters)
 	var zero S
 	switch {
 	case any(zero) == nil:
 		return s, errors.New("leader: the state must be a message type, not an interface: *anypb.Any holds any")
 	case s.Cluster.Name == "":
 		return s, errors.New("leader: Spec.Cluster.Name is required")
-	case len(vs) == 0 || slices.Contains(vs, "") || len(slices.Compact(vs)) != len(s.Cluster.Voters):
+	case !valid:
 		return s, fmt.Errorf("leader: Spec.Cluster.Voters must name each voter once: %q", s.Cluster.Voters)
 	case s.MaxMessageSize < minMessageSize:
 		return s, fmt.Errorf("leader: Spec.MaxMessageSize (%d) must be at least %d", s.MaxMessageSize, minMessageSize)
@@ -396,20 +395,19 @@ func (c Cluster) poll(ctx context.Context, from proc.Caller, voters []string) (s
 		err error
 	}
 	answers := make(chan answer, len(voters))
-	var wg sync.WaitGroup
 	for _, v := range voters {
-		wg.Go(func() {
+		go func() {
 			s, err := c.elector(v).Call[*leaderv1.Status](ctx, from, &leaderv1.Inquire{})
 			answers <- answer{s, err}
-		})
+		}()
 	}
-	go func() { wg.Wait(); close(answers) }()
 	var best Info
 	var newest []string
 	var version core.Version
 	var errs []error
 	n, majority := 0, len(voters)/2+1
-	for a := range answers {
+	for range voters {
+		a := <-answers
 		if a.err != nil {
 			errs = append(errs, a.err)
 			continue

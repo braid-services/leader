@@ -141,7 +141,7 @@ acknowledgement goes out only once it would outlast a crash. A save that
 fails ends the elector, which its supervisor starts again from what the
 Store holds.
 
-- **Enforced by:** `elector.step`: the save first, and an error returned
+- **Enforced by:** `elector.stepOnce`: the save first, and an error returned
   before any other effect; `elector.load` saves a nonempty record again
   before using it
 - **Guards:** TestVoteSavedFirst, TestSaveFails, TestCheckpointSaveFails,

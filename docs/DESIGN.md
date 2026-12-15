@@ -54,6 +54,9 @@ transition.
    `Change` and to `Resign`.
 5. `ResetElection`, `HandOver`, `Backoff`: timers.
 
+A failed or cancelled start has no process to report its exit. The shell
+reports it as an `Exited` input after the current step's effects are done.
+
 The effects' byte slices are the elector's: the shell reads them and
 changes none. The elector copies the values it is given.
 
