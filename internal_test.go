@@ -387,6 +387,47 @@ func onElector(t *testing.T, check func(e *elector[*emptypb.Empty]) error) {
 	})
 }
 
+type readOnlyStore struct{ Store }
+
+func (readOnlyStore) Save([]byte) error { return errors.New("unexpected save") }
+
+// An empty Store needs no recovery write. A damaged record must report
+// the decode error, not the size of the part that decoded.
+func TestLoadEmptyOrDamaged(t *testing.T) {
+	onElector(t, func(e *elector[*emptypb.Empty]) error {
+		store := e.spec.Store
+		e.spec.Store = readOnlyStore{store}
+		if _, err := e.load(); err != nil {
+			return err
+		}
+		b, err := proto.Marshal(&leaderv1.Saved{Value: make([]byte, e.spec.stateLimit()+1)})
+		if err != nil {
+			return err
+		}
+		if err := store.Save(append(b, 0xff)); err != nil {
+			return err
+		}
+		if _, err := e.load(); !errors.Is(err, proto.Error) {
+			return fmt.Errorf("damaged record: got %v, want a protobuf error", err)
+		}
+		return nil
+	})
+}
+
+// Without HasState the value is ignored, even when it would be too large.
+func TestHeartbeatWithoutState(t *testing.T) {
+	onElector(t, func(e *elector[*emptypb.Empty]) error {
+		hb := &leaderv1.Peer{Kind: leaderv1.Kind_KIND_HEARTBEAT, Term: 1, Value: make([]byte, e.spec.stateLimit()+1)}
+		if err := e.handle(proc.Msg[proto.Message]{From: proc.PID{Node: "a"}, Body: hb}); err != nil {
+			return err
+		}
+		if st := e.core.Status(); st.Term != 1 || st.Leader != "a" || st.Version != (core.Version{}) {
+			return fmt.Errorf("heartbeat without state: %+v", st)
+		}
+		return nil
+	})
+}
+
 // A heartbeat of an elector older than voter sets carries none: its
 // receiver takes the state, and keeps its own set.
 // Guards I23.

@@ -1,15 +1,19 @@
 package leader_test
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
+	"log/slog"
 	"slices"
+	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
 
 	"braid.services/actor"
 	"braid.services/proc"
+	"braid.services/proc/proctest"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/wrapperspb"
 
@@ -93,12 +97,22 @@ func TestSingletonCannotStart(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				w := newWorld(t, "a")
+				var logs bytes.Buffer
+				logger := slog.New(slog.NewTextHandler(&logs, nil))
+				w := newWorldWith(t, []proctest.Option{proctest.WithLogger(logger)}, "a")
 				prepare(w)
 				w.started()
 				time.Sleep(2 * time.Second)
 				if i := w.status("a"); !i.Singleton.IsZero() || w.recorded("a start") || i.Term < 3 {
 					t.Fatalf("%+v, %q", i, w.events)
+				}
+				synctest.Wait()
+				got := logs.String()
+				if !strings.Contains(got, "leader: the singleton did not start") {
+					t.Errorf("no start failure logged: %s", got)
+				}
+				if name == "the state does not unmarshal" && !strings.Contains(got, "leader: the state does not unmarshal") {
+					t.Errorf("no state error logged: %s", got)
 				}
 			})
 		})
