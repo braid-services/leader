@@ -6,7 +6,20 @@ whether voters of the last release and the new one can share an election;
 a change to what a `Store` holds says whether the new release loads what
 the last one saved.
 
-## Unreleased
+## v0.6.0 (2026-12-16)
+
+Requires actor v0.6.0. The election messages and Store format are
+unchanged. Check state and voter set sizes before upgrading.
+
+Requires [proc v0.6.0](https://github.com/braid-services/proc/releases/tag/v0.6.0).
+Its wire is compatible with v0.5.0, but `proc.Info` now contains a slice.
+Compare individual fields and use `proc.PID` rather than `proc.Info` as a map key.
+
+```sh
+go get braid.services/leader@v0.6.0
+```
+
+### Changed
 
 - Set `Spec.MaxMessageSize` on every voter before upgrading if a stored
   or future state exceeds 32 KiB or the encoded voter set exceeds 8 KiB.
