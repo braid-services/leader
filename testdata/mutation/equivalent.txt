@@ -1,16 +1,16 @@
 # Mutants of the root package and of internal/core (PKG=internal/core) that
-# scripts/mutate.sh reports as living and that are equivalent:
-# nothing observable changes, or only after a machine crash, where no test
-# goes. One a line, "key  why it is equivalent", the
-# key as the script prints it: the first 16 hex digits of the SHA-1 of the
-# file's name, the lines the mutant changes with two lines around them, and
-# the lines that replace them, with no line numbers. A mutant whose hash an
+# scripts/mutate.sh reports as living and that are equivalent: nothing
+# observable changes, or only after a machine crash, where no test goes. One
+# a line, "key  why it is equivalent", the key as the script prints it: the
+# first 16 hex digits of the SHA-1 of the file's name, the lines the mutant
+# changes with two lines around them, and the lines that replace them, before
+# the script repairs any, with no line numbers. A mutant whose hash an
 # earlier one in the same file has, in line order, gets "-n" appended, n
 # counting from 2. An edit to those lines makes a new key, and the survivor
-# is judged again. The script never removes a defer or go statement, a :=,
-# a send or a return, or a statement directly in a select case, but it
-# empties a whole branch, those included. gremlins' equivalent mutants are marked on their
-# line instead: //nomutant:<type> <reason>.
+# is judged again. The script never removes a defer or go statement, a :=, a
+# send or a return, or a statement directly in a select case, but it empties
+# a whole branch, those included. gremlins' equivalent mutants are marked on
+# their line instead: //nomutant:<type> <reason>.
 
 # The core's guards that mirror the model's, where a conjunct is implied by
 # what the core keeps true: the traces never reach the state that tells.
@@ -23,6 +23,10 @@ ba90f741f8c3f852  core.go fire, HandOverTimer: only a resigning leader's singlet
 0ee60056ce7f1f70  core.go broadcast: a singleton is Stopped only by resign, which sets resigning
 60e0ca1e7be33ebb  core.go checkpoint: a voter that does not lead has no singleton (reset), which the last clause refuses
 de505451bbc3cc25  core.go exited: a voter that does not lead has no singleton (reset), which no case takes
+0229f40b8500e978  core.go Step: the last step left out empty, as it does again before it returns
+f3d4f3cf8ac3c886  core.go Step: the next step empties out before it writes to it
+8b5cd47e1abea049  core.go lead: only a leader takes acks, and stepDown's reset empties holds
+67e9d55b3292e5b5  core.go lead: only a leader sets these, and stepDown's reset clears them
 
 # The shell.
 d47eb293e3523f38  elector.go Checkpoint: a reply to one that is no call (Lease.Save) does nothing: proc's Reply returns ErrNotCall
