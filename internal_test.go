@@ -387,6 +387,150 @@ func onElector(t *testing.T, check func(e *elector[*emptypb.Empty]) error) {
 	})
 }
 
+// lead has a vote for e, which then leads, its singleton not started.
+func lead(e *elector[*emptypb.Empty]) error {
+	term := e.core.Status().Term
+	for _, in := range []core.Input{
+		core.Fire{Timer: core.ElectionTimer},
+		core.Receive{From: "a", Msg: core.Message{Kind: core.PreVoteReply, Term: term, Granted: true}},
+		core.Receive{From: "a", Msg: core.Message{Kind: core.VoteReply, Term: term + 1, Granted: true}},
+	} {
+		if _, err := e.step(in); err != nil {
+			return err
+		}
+	}
+	if st := e.core.Status(); st.Role != core.Leader {
+		return fmt.Errorf("does not lead: %+v", st)
+	}
+	return nil
+}
+
+// A leader that resigns tells its successor at once, and gives up four
+// election timeouts later; having stepped down, it keeps no timer of a
+// leader's, and no call it answered.
+// Guards I10.
+func TestHandOverIsTimed(t *testing.T) {
+	onElector(t, func(e *elector[*emptypb.Empty]) error {
+		if err := lead(e); err != nil {
+			return err
+		}
+		time.Sleep(e.spec.HeartbeatInterval / 2)
+		now := time.Now()
+		if _, err := e.step(core.Resign{}); err != nil {
+			return err
+		}
+		if at := e.timers[core.HeartbeatTimer]; !at.Equal(now) {
+			return fmt.Errorf("the next heartbeat %v after Resign", at.Sub(now))
+		}
+		if at := e.timers[core.HandOverTimer]; !at.Equal(now.Add(4 * e.spec.ElectionTimeout)) {
+			return fmt.Errorf("gives up %v after Resign", at.Sub(now))
+		}
+		m := proc.Msg[proto.Message]{From: e.p.PID()}
+		e.quits = append(e.quits, m)
+		e.checks = append(e.checks, waiter{version: core.Version{Term: 9}, m: m})
+		if _, err := e.step(core.Fire{Timer: core.HandOverTimer}); err != nil {
+			return err
+		}
+		if st := e.core.Status(); st.Role != core.Follower {
+			return fmt.Errorf("leads past the hand-over's end: %+v", st)
+		}
+		if hb, ho := e.timers[core.HeartbeatTimer], e.timers[core.HandOverTimer]; !hb.IsZero() || !ho.IsZero() {
+			return fmt.Errorf("a follower's heartbeat at %v, hand-over at %v", hb, ho)
+		}
+		if len(e.quits)+len(e.checks) != 0 {
+			return fmt.Errorf("%d resignations and %d checkpoints kept once answered", len(e.quits), len(e.checks))
+		}
+		return nil
+	})
+}
+
+// A leader that resigns while its singleton waits for the last one to be
+// gone has none to stop: it hands over at once.
+// Guards I10.
+func TestResignBeforeTheSingletonStarts(t *testing.T) {
+	onElector(t, func(e *elector[*emptypb.Empty]) error {
+		e.single = &singleton{pid: e.p.PID(), stop: true} // an earlier term's, not gone yet
+		if err := lead(e); err != nil {
+			return err
+		}
+		st := e.core.Status()
+		if _, err := e.step(core.Receive{From: "a", Msg: core.Message{Kind: core.Ack, Term: st.Term, Version: st.Version}}); err != nil {
+			return err
+		}
+		if e.pending == nil {
+			return errors.New("no start waits")
+		}
+		if _, err := e.step(core.Resign{}); err != nil {
+			return err
+		}
+		if e.pending != nil || e.timers[core.HandOverTimer].IsZero() {
+			return fmt.Errorf("pending %v, hand-over at %v", e.pending, e.timers[core.HandOverTimer])
+		}
+		return nil
+	})
+}
+
+// The exit of another voter's elector, or a link to the leader that breaks,
+// sets no failover; the exit of the leader's elector does.
+// Guards I12.
+func TestFailoverSetOnlyForTheLeadersExit(t *testing.T) {
+	onElector(t, func(e *elector[*emptypb.Empty]) error {
+		if err := e.handle(proc.Msg[proto.Message]{From: proc.PID{Node: "a"}, Body: heartbeat(1)}); err != nil {
+			return err
+		}
+		for _, c := range []struct {
+			node, reason string
+			want         bool
+		}{
+			{"c", proc.ReasonShutdown, false},
+			{"a", proc.ReasonNoConnection, false},
+			{"a", proc.ReasonShutdown, true},
+		} {
+			if err := e.handle(proc.Msg[proto.Message]{From: e.p.PID(), Body: &leaderv1.PeerDown{Node: c.node, Reason: c.reason}}); err != nil {
+				return err
+			}
+			if got := e.exit != (failover{}); got != c.want {
+				return fmt.Errorf("%s down, %s: failover set %t, want %t", c.node, c.reason, got, c.want)
+			}
+		}
+		return nil
+	})
+}
+
+// An elector has its relay watch a peer again once it hears from it after
+// its exit, and only then.
+// Guards I12.
+func TestWatchesAReturnedPeerOnce(t *testing.T) {
+	onElector(t, func(e *elector[*emptypb.Empty]) error {
+		for i := range 2 {
+			if err := e.handle(proc.Msg[proto.Message]{From: e.p.PID(), Body: &leaderv1.PeerDown{Node: "a", Reason: proc.ReasonShutdown}}); err != nil {
+				return err
+			}
+			for range 2 {
+				if err := e.handle(proc.Msg[proto.Message]{From: proc.PID{Node: "a"}, Body: heartbeat(1)}); err != nil {
+					return err
+				}
+			}
+			watches := 0
+			for { // what went to the relays
+				m, err := e.p.ReceiveTimeout(time.Millisecond)
+				if errors.Is(err, context.DeadlineExceeded) {
+					break
+				} else if err != nil {
+					return err
+				}
+				if _, ok := m.Body.(*leaderv1.Watch); ok {
+					watches++
+				}
+			}
+			if watches != 1 {
+				return fmt.Errorf("exit %d: watched again %d times, want once", i, watches)
+			}
+		}
+		return nil
+	})
+}
+
 type readOnlyStore struct{ Store }
 
 func (readOnlyStore) Save([]byte) error { return errors.New("unexpected save") }
@@ -549,6 +693,33 @@ func TestBelieved(t *testing.T) {
 		}
 		// Of the newer set, only a and b answer: no majority.
 		if l, err := cl.believed(t.Context(), c.Node("x")); err != nil || l != "a" {
+			t.Errorf("%q, %v", l, err)
+		}
+	})
+}
+
+// An elector that knows no leader names the voters to ask, whatever set the
+// Cluster was first given.
+// Guards I19.
+func TestBelievedAsksTheElectorsSet(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c := proctest.New(t, "a", "b", "x")
+		cl := Cluster{Name: "moved", Voters: []string{"b"}} // b runs none any more
+		standIn(t, c, cl, "a", 0, &leaderv1.Status{Term: 2, Leader: "a", Voters: []string{"a"}})
+		standIn(t, c, cl, "x", 0, &leaderv1.Status{Term: 1, Voters: []string{"a"}})
+		if l, err := cl.believed(t.Context(), c.Node("x")); err != nil || l != "a" {
+			t.Errorf("%q, %v", l, err)
+		}
+	})
+}
+
+// With no answer there is no newer set to ask, and the error says why.
+// Guards I19.
+func TestBelievedSaysWhyNoneAnswered(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c := proctest.New(t, "a", "x")
+		cl := Cluster{Name: "none", Voters: []string{"a"}}
+		if l, err := cl.believed(t.Context(), c.Node("x")); l != "" || !errors.Is(err, proc.ErrNoProc) {
 			t.Errorf("%q, %v", l, err)
 		}
 	})

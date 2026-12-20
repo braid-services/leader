@@ -227,8 +227,10 @@ follower's vote requests pass the others' leases.
 - **Enforced by:** `resign`, `exited` (`HandOver`), `broadcast` (the
   `TimeoutNow`, to a voter that holds the state), `deliver`
   (`campaign(true)`), `leased` (`Transfer`)
-- **Guards:** TestResign, TestResignAfterASave, TestTimeoutNowToPreCandidate,
-  TestTimeoutNowIgnored, TestHandOverWaitsForTheSingleton, TestConformance
+- **Guards:** TestResign, TestResignAfterASave,
+  TestTimeoutNowToPreCandidate, TestTimeoutNowIgnored,
+  TestHandOverWaitsForTheSingleton, TestConformance, TestHandOverIsTimed,
+  TestResignBeforeTheSingletonStarts
 - **Broken on purpose:** a `TimeoutNow` was ignored: TestResign (root and
   core), TestConformance. One to a pre-candidate was: nothing failed;
   TestTimeoutNowToPreCandidate was written. The hand-over timer fired at
@@ -237,7 +239,11 @@ follower's vote requests pass the others' leases.
   TestTimeoutNowIgnored was written. The hand-over timer stepped down a
   leader whose singleton was still stopping, and a stopped singleton's
   checkpoint was taken: nothing failed; TestHandOverWaitsForTheSingleton
-  was written.
+  was written. No hand-over timer was set, the `TimeoutNow` waited for the
+  next heartbeat, or the timers and the calls answered were kept once the
+  leader stepped down: nothing failed; TestHandOverIsTimed was written. A
+  start that a resignation cancelled was not reported: nothing failed;
+  TestResignBeforeTheSingletonStarts was written.
 
 ## I11 A singleton that fails moves leadership
 
@@ -275,7 +281,8 @@ restarted elector watches and sends through a fresh relay.
   (`PeerDown`), `failover`, `fire`
 - **Guards:** TestFailoverOnStop, TestFailoverOnlyForTheLeader,
   TestRelayWatchesAgain, TestFailoverWithinHalfAnElectionTimeout,
-  TestFailover, TestRelayExit
+  TestFailover, TestRelayExit, TestWatchesAReturnedPeerOnce,
+  TestFailoverSetOnlyForTheLeadersExit
 - **Broken on purpose:** a `PeerDown` set no failover: TestFailoverOnStop,
   TestFailoverWithinHalfAnElectionTimeout, TestFailover. A `PeerDown` of a
   broken link, or of another voter than the leader, moved the timer:
@@ -294,7 +301,12 @@ restarted elector watches and sends through a fresh relay.
   TestFailover. It was drawn again at each `PeerDown`: TestFailover. It
   was kept once it fired: hung. The elector did not wake for it:
   TestFailoverOnStop, TestFailoverWithinHalfAnElectionTimeout,
-  TestFailover. The elector kept the PID of a dead relay: TestRelayExit.
+  TestFailover. The elector kept the PID of a dead relay: TestRelayExit. The
+  elector did not have its relay watch a returned peer again, or did at its
+  every message: nothing failed; TestWatchesAReturnedPeerOnce was written.
+  A `PeerDown` of another voter set a failover: TestFailoverOnlyForTheLeader,
+  by its random draws, but not at each run;
+  TestFailoverSetOnlyForTheLeadersExit was written.
 
 ## I13 No peer and no caller holds up the elector
 
@@ -392,7 +404,8 @@ it says why.
 - **Enforced by:** `Cluster.believed`, `Cluster.poll`, `newer`
 - **Guards:** TestCallFromAVoterCutOffButFromTheLeader, TestNewer,
   TestUnansweringVoter, TestCallWithoutMajority, TestRemoveVoter, TestPoll,
-  TestBelieved
+  TestBelieved, TestBelievedAsksTheElectorsSet,
+  TestBelievedSaysWhyNoneAnswered
 - **Broken on purpose:** the caller's own elector was not asked first, or
   was believed only when it knew no leader: nothing failed;
   TestCallFromAVoterCutOffButFromTheLeader was written. `newer` preferred
@@ -405,7 +418,10 @@ it says why.
   not asked: TestRemoveVoter, written then. A poll stopped at the first
   error, or took the first answer's set: nothing failed; TestPoll was
   written. A leader found was not believed while a newer set was asked:
-  nothing failed; TestBelieved was written.
+  nothing failed; TestBelieved was written. The elector's own set was not
+  asked, or the error was lost as a set no answer held was: nothing failed;
+  TestBelievedAsksTheElectorsSet and TestBelievedSaysWhyNoneAnswered were
+  written.
 
 ## I20 The election timer restarts on news of an election
 
