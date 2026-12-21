@@ -6,6 +6,25 @@ whether voters of the last release and the new one can share an election;
 a change to what a `Store` holds says whether the new release loads what
 the last one saved.
 
+## v0.7.0 (2026-12-21)
+
+The election messages in `braid.leader.v1` and the `Store` format are
+unchanged. Voters on v0.6.0 and v0.7.0 can share an election, and a
+voter can load the state it saved on v0.6.0.
+
+Requires [actor v0.7.0](https://github.com/braid-services/actor/releases/tag/v0.7.0).
+A singleton told to exit finishes its current handler, not its queue.
+Wait for a reply or a committed state change before relying on work
+sent just before a handover.
+
+Requires Go 1.27.5 and [proc v0.7.0](https://github.com/braid-services/proc/releases/tag/v0.7.0).
+`Receive` now reports an exit before queued mail. To finish queued work,
+ask the process to stop with a message rather than calling `Exit`.
+
+```sh
+go get braid.services/leader@v0.7.0
+```
+
 ## v0.6.0 (2026-12-16)
 
 Requires actor v0.6.0. The election messages and Store format are
